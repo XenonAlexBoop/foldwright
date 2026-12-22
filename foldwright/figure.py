@@ -1,0 +1,259 @@
+"""The editable stick figure: free strokes become joints and limbs that always form a tree."""
+from __future__ import annotations
+
+import copy
+import math
+
+import numpy as np
+
+from .shapes import simplify
+
+SNAP = 24.0
+
+
+class Figure:
+    """Coordinates are canvas units with y pointing down."""
+
+    def __init__(self):
+        self.nodes = {}         # id -> [x, y, radius]
+        self.edges = []         # [a, b]
+        self.names = {}
+        self._next = 0
+
+    # -- basics
+    def _add(self, x, y, r=0.0):
+        self._next += 1
+        self.nodes[self._next] = [float(x), float(y), float(r)]
+        return self._next
+
+    def neighbours(self, n):
+        return [b if a == n else a for a, b in self.edges if n in (a, b)]
+
+    def component(self, n):
+        seen, stack = {n}, [n]
+        while stack:
+            for m in self.neighbours(stack.pop()):
+                if m not in seen:
+                    seen.add(m)
+                    stack.append(m)
+        return seen
+
+    def tips(self):
+        return [n for n in self.nodes if len(self.neighbours(n)) == 1]
+
+    def _on_bone(self, e, p):
+        a, b = np.array(self.nodes[e[0]][:2]), np.array(self.nodes[e[1]][:2])
+        d = b - a
+        t = float(np.clip((np.subtract(p, a) @ d) / (d @ d + 1e-12), 0, 1))
+        q = a + t * d
+        return float(np.linalg.norm(q - p)), t, q
+
+    def node_at(self, p, reach=SNAP):
+        best = None
+        for n, (x, y, r) in self.nodes.items():
+            d = max(0.0, math.hypot(x - p[0], y - p[1]) - r)
+            if d <= reach and (best is None or d < best[0]):
+                best = (d, n)
+        return best[1] if best else None
+
+    def bone_at(self, p, reach=SNAP):
+        best = None
+        for e in self.edges:
+            d, t, q = self._on_bone(e, p)
+            if d <= reach and (best is None or d < best[0]):
+                best = (d, e, q)
+        return best[1:] if best else None
+
+    def _split(self, e, q):
+        for n in e:
+            if math.hypot(self.nodes[n][0] - q[0], self.nodes[n][1] - q[1]) < 6:
+                return n
+        n = self._add(*q)
+        self.edges.remove(e)
+        self.edges += [[e[0], n], [n, e[1]]]
+        return n
+
+    def _anchor(self, p, avoid=(), reach=SNAP):
+        """Existing joint near p, making one on a limb if needed."""
+        n = self.node_at(p, reach * .7)
+        if n is not None and n not in avoid:
+            return n
+        hit = self.bone_at(p, reach)
+        if hit and not set(hit[0]) & set(avoid):
+            return self._split(*hit)
+        n = self.node_at(p, reach)
+        return n if n not in avoid else None
+
+    # -- drawing
+    def add_stroke(self, points):
+        """Add a freehand stroke.  Returns True if it changed the figure."""
+        P = np.asarray(points, float)
+        if len(P) < 2:
+            return False
+        length = np.linalg.norm(np.diff(P, axis=0), axis=1).sum()
+        if length < 14:
+            return False
+        x, y = P[:, 0], P[:, 1]
+        loop = abs((x * np.roll(y, -1) - y * np.roll(x, -1)).sum()) / 2
+        if np.linalg.norm(P[0] - P[-1]) < 0.25 * length and loop > 0.045 * length ** 2:
+            c = (P.max(0) + P.min(0)) / 2               # a round head
+            r = float(np.linalg.norm(P - c, axis=1).mean())
+            old = set(self.nodes)
+            n = None
+            if old:
+                near = min(old, key=lambda k: abs(math.hypot(self.nodes[k][0] - c[0], self.nodes[k][1] - c[1]) - r))
+                if math.hypot(self.nodes[near][0] - c[0], self.nodes[near][1] - c[1]) < r * 1.9 + SNAP:
+                    n = near
+            head = self._add(*c, r)
+            if n is not None:
+                self.edges.append([n, head])
+            return True
+        S = simplify(P, 9.0)
+        old_edges = [list(e) for e in self.edges]
+        old_nodes = set(self.nodes)
+        start = self._anchor(S[0]) if old_nodes else None
+        end = self._anchor(S[-1]) if old_nodes else None
+        if start is not None and end is not None and end in self.component(start):
+            end = None                                  # would close a loop
+        ids = [start if start is not None else self._add(*S[0])]
+        ids += [self._add(*p) for p in S[1:-1]]
+        ids.append(end if end is not None else self._add(*S[-1]))
+        new = [[a, b] for a, b in zip(ids, ids[1:]) if a != b]
+        self.edges += new
+        if old_edges:                                   # join where the stroke crosses other limbs
+            changed = True
+            while changed:
+                changed = False
+                mine = self.component(ids[1])
+                for e in [e for e in self.edges if e[0] in mine]:
+                    for f in [f for f in self.edges if f[0] not in mine]:
+                        q = self._cross(e, f)
+                        if q is not None:
+                            a, b = self._split(e, q), self._split(f, q)
+                            self._fuse(a, b)
+                            changed = True
+                            break
+                    if changed:
+                        break
+        return True
+
+    def _fuse(self, a, b):
+        self.nodes[a][2] = max(self.nodes[a][2], self.nodes[b][2])
+        self.edges = [[a if n == b else n for n in e] for e in self.edges]
+        self.edges = [e for e in self.edges if e[0] != e[1]]
+        del self.nodes[b]
+
+    def _cross(self, e, f):
+        a, b, c, d = (np.array(self.nodes[n][:2]) for n in (*e, *f))
+        r, s = b - a, d - c
+        den = r[0] * s[1] - r[1] * s[0]
+        if abs(den) < 1e-9:
+            return None
+        w = c - a
+        t = (w[0] * s[1] - w[1] * s[0]) / den
+        u = (w[0] * r[1] - w[1] * r[0]) / den
+        return a + t * r if 0 <= t <= 1 and 0 <= u <= 1 else None
+
+    def erase_at(self, p):
+        n = self.node_at(p, 10)
+        if n is not None and self.nodes[n][2] == 0 and len(self.neighbours(n)) > 1:
+            n = None
+        if n is not None:
+            self.edges = [e for e in self.edges if n not in e]
+            del self.nodes[n]
+        else:
+            hit = self.bone_at(p, 14)
+            if not hit:
+                return False
+            self.edges.remove(hit[0])
+        for k in list(self.nodes):
+            if not self.neighbours(k) and self.nodes[k][2] == 0:
+                del self.nodes[k]
+        self.names = {k: v for k, v in self.names.items() if k in self.nodes}
+        return True
+
+    # -- output
+    def joined(self):
+        """Copy with separate pieces connected at their closest points."""
+        g = copy.deepcopy(self)
+        while g.nodes:
+            comp = g.component(next(iter(g.nodes)))
+            rest = [n for n in g.nodes if n not in comp]
+            if not rest:
+                break
+            best = None
+            for side, other in ((comp, rest), (rest, comp)):
+                other = set(other)
+                for n in side:
+                    p = np.array(g.nodes[n][:2])
+                    for m in other:
+                        d = math.hypot(*(p - g.nodes[m][:2])) - g.nodes[m][2]
+                        if best is None or d < best[0] - 1e-6:
+                            best = (d, n, m, None)
+                    for e in g.edges:
+                        if e[0] in other:
+                            d, _, q = g._on_bone(e, p)
+                            if best is None or d < best[0] - 1e-6:
+                                best = (d, n, e, q)
+            _, n, target, q = best
+            m = g._split(target, q) if q is not None else target
+            g.edges.append([n, m])
+        return g
+
+    def tree_input(self):
+        g = self.joined()
+        return {n: (x, -y, r) for n, (x, y, r) in g.nodes.items()}, [tuple(e) for e in g.edges], g.names
+
+    def to_json(self):
+        return {"nodes": {str(k): v for k, v in self.nodes.items()}, "edges": self.edges,
+                "names": {str(k): v for k, v in self.names.items()}}
+
+    @classmethod
+    def from_json(cls, d):
+        g = cls()
+        g.nodes = {int(k): [float(c) for c in v] for k, v in d["nodes"].items()}
+        g.edges = [[int(a), int(b)] for a, b in d["edges"]]
+        if any(n not in g.nodes for e in g.edges for n in e):
+            raise ValueError("damaged drawing")
+        g.names = {int(k): str(v) for k, v in d.get("names", {}).items()}
+        g._next = max(g.nodes, default=0)
+        return g
+
+
+def _make(nodes, edges, names):
+    return Figure.from_json({"nodes": {k: (list(v) + [0])[:3] for k, v in nodes.items()}, "edges": edges, "names": names})
+
+
+FIGURES = {
+    "Person": _make({1: (0, 60), 2: (0, -70), 3: (0, -135, 32), 4: (-75, -20), 5: (-120, 30), 6: (75, -20), 7: (120, 30),
+                     8: (-55, 200), 9: (55, 200)},
+                    [[1, 2], [2, 3], [2, 4], [4, 5], [2, 6], [6, 7], [1, 8], [1, 9]],
+                    {3: "head", 5: "left arm", 7: "right arm", 8: "left leg", 9: "right leg"}),
+    "Dog": _make({1: (-90, -10), 2: (90, -10), 3: (135, -85), 4: (195, -75), 5: (-165, -70), 6: (-115, 110), 7: (-65, 110),
+                  8: (70, 110), 9: (118, 110)},
+                 [[1, 2], [2, 3], [3, 4], [1, 5], [1, 6], [1, 7], [2, 8], [2, 9]],
+                 {4: "head", 5: "tail", 6: "back leg 1", 7: "back leg 2", 8: "front leg 1", 9: "front leg 2"}),
+    "Bird": _make({1: (0, 0), 2: (0, -75), 3: (45, -120), 4: (-190, -40), 5: (190, -40), 6: (0, 130)},
+                  [[1, 2], [2, 3], [1, 4], [1, 5], [1, 6]],
+                  {3: "head", 4: "left wing", 5: "right wing", 6: "tail"}),
+    "Lizard": _make({1: (0, -70), 2: (0, 40), 3: (0, -150), 4: (-85, -115), 5: (85, -115), 6: (-85, 85), 7: (85, 85),
+                     8: (0, 130), 9: (60, 210)},
+                    [[1, 2], [1, 3], [1, 4], [1, 5], [2, 6], [2, 7], [2, 8], [8, 9]],
+                    {3: "head", 4: "front left leg", 5: "front right leg", 6: "back left leg", 7: "back right leg", 9: "tail"}),
+}
+
+
+def _flip(points, s, dx, dy):
+    return [(dx + x * s, dy - y * s) for x, y in points]
+
+
+SHAPES = {
+    "Dinosaur": _flip([(0, 0), (1, 0), (1.2, 2), (3, 2.1), (3.1, 0), (4, 0), (4.2, 2.5), (7, 4), (4, 4), (3, 4.2), (1, 4),
+                       (.5, 6.5), (-1.5, 7), (-1.7, 6), (-.3, 5.7), (-.6, 3)], 52, -138, 182),
+    "Starfish": [(math.sin(k * math.pi / 5) * r, -math.cos(k * math.pi / 5) * r + 10)
+                 for k in range(10) for r in [190 if k % 2 == 0 else 72]],
+    "Gingerbread": _flip([(-1, 0), (-.2, 0), (0, 2), (.2, 0), (1, 0), (.7, 3), (2.5, 3.2), (2.5, 4), (.6, 4), (.5, 4.4),
+                          (.8, 5), (.4, 5.8), (-.4, 5.8), (-.8, 5), (-.5, 4.4), (-.6, 4), (-2.5, 4), (-2.5, 3.2), (-.7, 3)],
+                         66, 0, 190),
+    "House": _flip([(0, 0), (4, 0), (4, 3), (2, 5), (0, 3)], 72, -144, 180),
+}

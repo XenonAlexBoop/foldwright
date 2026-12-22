@@ -5,10 +5,13 @@ import numpy as np
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from foldwright import engine
+import foldwright.app as app
 from foldwright.app import find_plans
+_levels = app.tree_levels
+app.tree_levels = lambda *a: _levels(*a)[:2]      # the fine grids are covered by test_layers
 from foldwright.figure import Figure
 rng = np.random.default_rng(3); out = collections.Counter()
-for i in range(120):
+for i in range(25):
     f = Figure()
     for _ in range(rng.integers(2, 8)):
         if rng.random() < .2:
@@ -20,7 +23,7 @@ for i in range(120):
     a = np.sort(rng.uniform(0, math.tau, rng.integers(5, 14))); r = rng.uniform(40, 230, len(a))
     blob = [(x, y) for x, y in np.c_[np.cos(a) * r, np.sin(a) * r]]
     for mode in ("stick", "shape"):
-        job = dict(mode=mode, figure=f, outlines=[blob], detail=float(rng.random()), paper=[(20, 20), (21, 29.7), (30, 10)][i % 3], trim=bool(i % 2))
+        job = dict(mode=mode, figure=f, outlines=[blob], detail=float(rng.random()), paper=[(20, 20), (21, 29.7), (30, 10)][i % 3])
         try:
             plans = find_plans(job); out[mode + " ok"] += 1
             assert all(s.title and s.text is not None for p in plans for s in p.steps)

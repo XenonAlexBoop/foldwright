@@ -116,7 +116,10 @@ def find(t, limit=0.12):
             if not ok or not pairs:
                 continue
             length = sum(_length(t, a, b) for a, b in zip(path, path[1:]))
-            score = cost - 0.02 * length
+            bend = 0.0                                  # a body runs on; it doesn't turn off into a leg
+            for a, b, c in zip(path, path[1:], path[2:]):
+                bend += 1 - np.cos(t._angle(a, b) - t._angle(b, c))
+            score = cost - 0.02 * length + 0.2 * t.total * bend
             if cost < limit * t.total and (best is None or score < best[0]):
                 best = (score, Symmetry(path, twin, cost / t.total, pairs))
     return best[1] if best else None

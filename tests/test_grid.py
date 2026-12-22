@@ -1,0 +1,26 @@
+"""Random figures: every crease on the grid, no stretch, Maekawa and Kawasaki at every point."""
+import math, sys, time
+from pathlib import Path
+import numpy as np
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from foldwright import engine, grid, symmetry
+rng = np.random.default_rng(int(sys.argv[1]) if len(sys.argv) > 1 else 5)
+done = none = bad = 0; slow = 0
+for i in range(40):
+    nodes, edges = {0: (0, 0, 0)}, []
+    for k in range(1, rng.integers(5, 13)):
+        p = int(rng.integers(0, k)); a, l = rng.uniform(0, math.tau), rng.uniform(.8, 3)
+        nodes[k] = (nodes[p][0] + l * math.cos(a), nodes[p][1] + l * math.sin(a), 0); edges.append((p, k))
+    try: t = engine.build_tree(nodes, edges)
+    except engine.FigureError: continue
+    s = symmetry.find(t); t = symmetry.arrange(t, s) if s else t
+    par = [t.leaves.index(s.twin[l]) for l in t.leaves] if s else None
+    for ax in (("diagonal", "book") if s else (None,)):
+        t0 = time.time(); r = grid.layouts(t, 8, par, ax)
+        if not r: none += 1; continue
+        try: g = grid.GridPattern(t, r[0], r[1], 8, ax, par).settle()
+        except engine.FigureError as e: bad += 1; print("refused:", e); continue
+        stretch, wrong = g.check(); done += 1; slow = max(slow, time.time() - t0)
+        if stretch or wrong: bad += 1; print("WRONG", i, ax, stretch, wrong)
+print(done, "patterns correct,", none, "too big for this grid,", bad, "bad, slowest %.1fs" % slow)
+sys.exit(bool(bad))

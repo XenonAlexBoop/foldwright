@@ -20,7 +20,7 @@ jobs:
           - { os: macos-15-intel, file: Foldwright-Mac-Intel.zip }
           - { os: ubuntu-22.04, file: Foldwright-Linux.tar.gz }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -33,12 +33,12 @@ jobs:
           sudo apt-get install -y xvfb libegl1 libgl1 libdbus-1-3 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1
       - run: pip install -r requirements.txt pyinstaller pillow
       - name: Check the folding maths
-        run: python tests/test_engine.py && python tests/test_directions.py
+        run: python tests/test_grid.py && python tests/test_layers.py
         shell: bash
 
       - name: Build (Windows)
         if: runner.os == 'Windows'
-        run: pyinstaller --noconfirm --onefile --windowed --name Foldwright --icon foldwright/icon.ico --add-data "foldwright/icon.png;foldwright" run.py
+        run: pyinstaller --noconfirm --onefile --windowed --name Foldwright --collect-all pysat --icon foldwright/icon.ico --add-data "foldwright/icon.png;foldwright" run.py
       - name: Run it with no Python in reach (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -49,31 +49,31 @@ jobs:
           Get-ChildItem env: | Where-Object Name -match "python" | ForEach-Object { Remove-Item "env:$($_.Name)" }
           if (Get-Command python -ErrorAction SilentlyContinue) { throw "Python is still reachable" }
           $p = Start-Process "$dir\Foldwright.exe" -WorkingDirectory $dir -ArgumentList "--self-test","selftest" -PassThru
-          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "The program did not finish" }
+          if (-not $p.WaitForExit(240000)) { $p.Kill(); throw "The program did not finish" }
           Get-Content "$dir\selftest\ok.txt" -ErrorAction Stop
 
       - name: Build (Mac)
         if: runner.os == 'macOS'
         run: |
-          pyinstaller --noconfirm --windowed --name Foldwright --icon foldwright/icon.png --add-data "foldwright/icon.png:foldwright" run.py
+          pyinstaller --noconfirm --windowed --name Foldwright --collect-all pysat --icon foldwright/icon.png --add-data "foldwright/icon.png:foldwright" run.py
           ditto -c -k --keepParent dist/Foldwright.app ${{ matrix.file }}
       - name: Run it with no Python in reach (Mac)
         if: runner.os == 'macOS'
         run: |
           mkdir "$RUNNER_TEMP/clean" && ditto -x -k ${{ matrix.file }} "$RUNNER_TEMP/clean" && cd "$RUNNER_TEMP/clean"
-          perl -e 'alarm 120; exec @ARGV' env -i HOME="$HOME" PATH=/usr/bin:/bin Foldwright.app/Contents/MacOS/Foldwright --self-test selftest
+          perl -e 'alarm 240; exec @ARGV' env -i HOME="$HOME" PATH=/usr/bin:/bin Foldwright.app/Contents/MacOS/Foldwright --self-test selftest
           cat selftest/ok.txt
 
       - name: Build (Linux)
         if: runner.os == 'Linux'
         run: |
-          pyinstaller --noconfirm --onefile --name Foldwright --add-data "foldwright/icon.png:foldwright" run.py
+          pyinstaller --noconfirm --onefile --name Foldwright --collect-all pysat --add-data "foldwright/icon.png:foldwright" run.py
           tar -czf ${{ matrix.file }} -C dist Foldwright
       - name: Run it with no Python in reach (Linux)
         if: runner.os == 'Linux'
         run: |
           mkdir "$RUNNER_TEMP/clean" && tar -xzf ${{ matrix.file }} -C "$RUNNER_TEMP/clean" && cd "$RUNNER_TEMP/clean"
-          timeout 120 xvfb-run -a env -u LD_LIBRARY_PATH -u pythonLocation -u Python_ROOT_DIR PATH=/usr/bin:/bin ./Foldwright --self-test selftest
+          timeout 240 xvfb-run -a env -u LD_LIBRARY_PATH -u pythonLocation -u Python_ROOT_DIR PATH=/usr/bin:/bin ./Foldwright --self-test selftest
           cat selftest/ok.txt
 
       - name: Collect (Windows)

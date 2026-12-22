@@ -254,11 +254,10 @@ def _hull(P):
     return np.array(half(P) + half(P[::-1]))
 
 
-def outline_fold(outlines, paper=(1.0, 1.0), sides=7):
-    """Fold the edges of the sheet behind until only the shape's convex outline is left."""
+def outline_fold(outlines, G=8, sides=7):
+    """The shape's convex outline with its corners on points of a folded G x G grid."""
     mask, cell, org = raster(outlines)
-    ys, xs = np.nonzero(mask)
-    if not len(ys):
+    if not mask.any():
         raise FigureError("Draw a closed outline first.")
     H = _hull(np.vstack(outlines))
     full = area(H)
@@ -269,14 +268,21 @@ def outline_fold(outlines, paper=(1.0, 1.0), sides=7):
             break
         H = np.delete(H, k, 0)
     X, Y = np.meshgrid(org[0] + (np.arange(mask.shape[1]) + .5) * cell, org[1] + (np.arange(mask.shape[0]) + .5) * cell)
-    inside = _inside(H, X, Y)
-    match = (inside & mask).sum() / (inside | mask).sum()
     best = None
-    for a in np.linspace(0, math.pi, 181):
-        R = np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]])
-        Q = H @ R.T
-        s = min(np.array(paper) / (Q.max(0) - Q.min(0)))
-        if best is None or s > best[0] * (1.02 if a else 1):
-            best = (s, a, (Q - (Q.max(0) + Q.min(0)) / 2) * s + np.array(paper) / 2)
-    s, a, T = best
-    return dict(polygon=T, steps=fold_behind(T, paper), match=float(match), scale=float(s), turn=a)
+    lo, hi = H.min(0), H.max(0)
+    s = G / (hi - lo).max()
+    for f in np.linspace(1, .8, 9):
+        for ox in (0, .5):
+            for oy in (0, .5):
+                T = (H - (lo + hi) / 2) * s * f + G / 2 + [ox, oy]
+                Q = np.clip(np.rint(T), 0, G)
+                Q = _hull(Q)
+                if len(Q) < 3 or area(Q) < 1:
+                    continue
+                back = (Q - G / 2 - [ox, oy]) / (s * f) + (lo + hi) / 2
+                inside = _inside(back, X, Y)
+                match = (inside & mask).sum() / (inside | mask).sum()
+                score = match + .02 * area(Q) / G ** 2
+                if best is None or score > best[0]:
+                    best = (score, Q, match)
+    return dict(polygon=best[1], match=float(best[2]))

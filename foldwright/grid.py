@@ -1,0 +1,454 @@
+"""Grid folding (uniaxial box pleating): every crease lies on a folded grid or through its corners.
+
+The sheet is M x M units and every limb is a whole number of units long.  Tips sit on grid
+points.  Measure distance as max(|dx|, |dy|).  If two tips are always at least as far apart
+on the sheet as along the figure, this map folds the paper onto the figure:
+
+    depth(p) = max over tips i of ( reach_i - distance(p, tip_i) )
+
+p goes to the point `depth` units from the figure's centre towards the winning tip.  Its
+height follows a zigzag of half a unit across the direction of travel.  Because all numbers
+are whole, every crease is a grid line, a half line, or a 45 degree line through grid points.
+Paper with negative depth belongs to no limb and is pleated away along the longest one.
+"""
+from __future__ import annotations
+
+import math
+from collections import defaultdict
+
+import numpy as np
+from scipy.optimize import Bounds, LinearConstraint, linprog, milp
+
+from .engine import FigureError
+
+
+# ------------------------------------------------------------------ placing the tips
+
+class _Layout:
+    """Tip positions written as fixed + free variables, so mirror twins stay twins."""
+
+    def __init__(self, n, partner, axis):
+        self.n, self.axis = n, axis
+        self.expr = [None] * n          # (coef rows for x, y) over [vars..., N]
+        cols = 0
+        self.free = []
+        for i in range(n):
+            j = partner[i] if partner else i
+            if self.expr[i] is not None:
+                continue
+            if partner is None or j != i:
+                self.expr[i] = [{cols: 1.0}, {cols + 1: 1.0}]
+                if partner:
+                    self.expr[j] = ([{cols: -1.0, "N": 1.0}, {cols + 1: 1.0}] if axis == "book"
+                                    else [{cols + 1: 1.0}, {cols: 1.0}])
+                cols += 2
+            else:
+                self.expr[i] = [{"N": .5}, {cols: 1.0}] if axis == "book" else [{cols: 1.0}, {cols: 1.0}]
+                cols += 1
+        self.vars = cols
+        self.C = np.zeros((n, 2, cols + 1))
+        for i in range(n):
+            for a in (0, 1):
+                for k, v in self.expr[i][a].items():
+                    self.C[i, a, cols if k == "N" else k] = v
+
+    def points(self, q, N):
+        return self.C @ np.r_[q, N]
+
+
+def _choices(P, pi, pj):
+    d = P[pi] - P[pj]
+    ax = (np.abs(d[:, 1]) > np.abs(d[:, 0])).astype(int)
+    sg = np.where(d[np.arange(len(pi)), ax] >= 0, 1.0, -1.0)
+    return ax, sg
+
+
+def _biggest(lay, D, starts, rng, tries):
+    """Largest scale m (sheet = 1) by repeated linear programs."""
+    n = lay.n
+    pi, pj = np.triu_indices(n, 1)
+    results = []
+    pool = [np.asarray(s, float) for s in starts]
+    for k in range(tries):
+        if k < len(pool):
+            P = pool[k]
+        elif results and k % 3:
+            P = results[rng.integers(min(4, len(results)))][1] + rng.normal(0, rng.choice([.05, .15]), (n, 2))
+        else:
+            P = rng.random((n, 2))
+        best = -1
+        for _ in range(12):
+            ax, sg = _choices(P, pi, pj)
+            row = sg[:, None] * (lay.C[pi, ax] - lay.C[pj, ax])
+            A = np.c_[-row[:, :-1], D[pi, pj]]          # m*D - sep <= 0
+            b = row[:, -1]
+            c = np.zeros(lay.vars + 1)
+            c[-1] = -1
+            r = linprog(c, A_ub=A, b_ub=b, bounds=[(0, 1)] * lay.vars + [(0, None)], method="highs")
+            if r.status or r.x[-1] <= best + 1e-9:
+                break
+            best = r.x[-1]
+            P = lay.points(r.x[:-1], 1.0)
+        if best > 0:
+            results.append((best, P))
+            results.sort(key=lambda t: -t[0])
+            del results[12:]
+    return results
+
+
+def _snap(lay, L, M, P):
+    """Whole-number positions near layout P for whole-number tip distances L, or None."""
+    n = lay.n
+    pi, pj = np.triu_indices(n, 1)
+    P = P * M
+    for _ in range(4):
+        ax, sg = _choices(P, pi, pj)
+        row = sg[:, None] * (lay.C[pi, ax] - lay.C[pj, ax])
+        lo = L[pi, pj] - row[:, -1] * M
+        # first the smallest total shortfall, so a near miss can improve its choices
+        A = np.c_[row[:, :-1], np.eye(len(pi))]
+        r = linprog(np.r_[np.zeros(lay.vars), np.ones(len(pi))], A_ub=-A, b_ub=-lo,
+                    bounds=[(0, M)] * lay.vars + [(0, None)] * len(pi), method="highs")
+        if r.status:
+            return None
+        Q = lay.points(r.x[:lay.vars], M)
+        if r.fun < 1e-7:
+            res = milp(np.zeros(lay.vars), constraints=LinearConstraint(row[:, :-1], lo, np.inf),
+                       integrality=np.ones(lay.vars), bounds=Bounds(0, M), options={"time_limit": 2.0})
+            if res.x is not None:
+                Q = np.rint(lay.points(np.rint(res.x), M)).astype(int)
+                sep = np.abs(Q[pi] - Q[pj]).max(1)
+                if (sep >= L[pi, pj]).all() and Q.min() >= 0 and Q.max() <= M:
+                    return Q
+            return None
+        if np.abs(Q - P).max() < 1e-9:
+            return None
+        P = Q
+    return None
+
+
+def _tip_distances(tree, lengths):
+    n = len(tree.leaves)
+    L = np.zeros((n, n), int)
+    for (i, j), path in tree.paths.items():
+        L[i, j] = sum(lengths[tree.limb_between(a, b)] for (a, _), (b, _) in zip(path, path[1:]))
+    return L
+
+
+def layouts(tree, M, partner=None, axis=None):
+    """Best whole-number layout on an M x M sheet: (positions, limb lengths, scale) or None."""
+    for seed in range(1, 6):
+        found = _try_layout(tree, M, partner, axis, 40, seed)
+        if found:
+            return found
+    return None
+
+
+def _try_layout(tree, M, partner, axis, tries, seed):
+    rng = np.random.default_rng(seed)
+    n = len(tree.leaves)
+    D = tree.D / tree.D.max()
+    lay = _Layout(n, partner, axis)
+    ring = np.array([[.5 + .5 * math.cos(a), .5 + .5 * math.sin(a)] for a in np.arange(n) * 2 * math.pi / n])
+    found = _biggest(lay, D, [ring], rng, tries)
+    if not found:
+        return None
+    size = np.array([e.length for e in tree.limbs]) / tree.D.max()
+    twin = _twin_limbs(tree, partner) if partner else None
+
+    def fits(s, starts, tries):
+        """A layout at scale s, searched with the rounded lengths that will really be folded."""
+        lengths = np.maximum(1, np.rint(size * s)).astype(int)
+        if twin:
+            lengths = np.array([max(lengths[k], lengths[twin[k]]) for k in range(len(lengths))])
+        L = _tip_distances(tree, lengths)
+        for m, P in _biggest(lay, L / L.max(), starts, rng, tries)[:6]:
+            if m * M > .9 * L.max():
+                Q = _snap(lay, L, M, P)
+                if Q is not None:
+                    return Q, lengths, s / tree.D.max()
+        return None
+
+    top = found[0][0] * M
+    starts = [P for _, P in found[:5]]
+    steps = np.linspace(.15, 1.15, 41)
+    low, high, best = 0, len(steps) - 1, None
+    while low <= high:                                  # bisect, then try a little above the answer
+        mid = (low + high) // 2
+        got = fits(top * steps[mid], starts, 10)
+        if got:
+            best, low = got, mid + 1
+            starts = [got[0] / M] + starts[:5]
+        else:
+            high = mid - 1
+    for q in range(low + 3, low - 1, -1):
+        if best and q < len(steps):
+            got = fits(top * steps[q], starts, 24)
+            if got:
+                return got
+    return best
+
+
+def _twin_limbs(tree, partner):
+    twin = {}
+    for i in range(len(tree.leaves)):
+        for j in range(len(tree.leaves)):
+            if i != j:
+                A, B = tree.paths[i, j], tree.paths[partner[i], partner[j]]
+                for (a, _), (b, _), (c, _), (d, _) in zip(A, A[1:], B, B[1:]):
+                    twin[tree.limb_between(a, b)] = tree.limb_between(c, d)
+    return twin
+
+
+# ------------------------------------------------------------------ crease pattern
+
+class GridPattern:
+    """Folded state on the half-unit lattice.
+
+    G = 2M cells a side.  Each cell is two triangles, split along the corners whose
+    coordinates have equal parity; ridges can only run there.
+    """
+
+    def __init__(self, tree, points, lengths, M, axis=None, partner=None):
+        self.tree, self.points, self.lengths = tree, np.asarray(points), np.asarray(lengths)
+        self.M, self.G, self.axis, self.partner = M, 2 * M, axis, partner
+        self.kind = axis or "free"
+        self._fold()
+        self._crease()
+
+    def _fold(self):
+        t, G = self.tree, self.G
+        n = len(t.leaves)
+        # centre of the figure: junction with the smallest reach
+        def reach(node):
+            far, stack = {}, [(node, None, 0, [node])]
+            while stack:
+                x, par, d, path = stack.pop()
+                far[x] = (d, path)
+                for v, k in t.adj[x]:
+                    if v != par:
+                        stack.append((v, x, d + 2 * int(self.lengths[k]), path + [v]))
+            return far
+        far = {x: reach(x) for x in t.adj if len(t.adj[x]) > 2}
+        self.root = min(far, key=lambda x: max(far[x][l][0] for l in t.leaves))
+        R = [far[self.root][l] for l in t.leaves]
+        X, Y = np.meshgrid(np.arange(G + 1), np.arange(G + 1), indexing="ij")
+        depth = np.array([R[i][0] - np.maximum(abs(X - 2 * self.points[i][0]), abs(Y - 2 * self.points[i][1])) for i in range(n)])
+        self.owner = depth.argmax(0)
+        self.depth = depth.max(0)
+        # longest way out of the centre takes the spare paper
+        i = max(range(n), key=lambda i: R[i][0])
+        cap = R[i][0]
+        spare = self.depth < 0
+        d = (-self.depth) % (2 * cap)
+        self.owner = np.where(spare, i, self.owner)
+        self.pos = np.where(spare, np.where(d > cap, 2 * cap - d, d), self.depth)
+        self.spare = spare
+        # place on limbs: every vertex gets (limb, units from the limb's inner end)
+        self.route = []
+        for d_, path in R:
+            steps, at = [], 0
+            for a, b in zip(path, path[1:]):
+                k = t.limb_between(a, b)
+                steps.append((k, a, b, at, at + 2 * int(self.lengths[k])))
+                at = steps[-1][4]
+            self.route.append(steps)
+        self._embed()
+
+    def _embed(self):
+        """Figure laid out flat with straight limbs of the folded length."""
+        t = self.tree
+        xy = {self.root: np.zeros(2)}
+        stack = [(self.root, None)]
+        dirs = {}
+        for k, e in enumerate(t.limbs):
+            v = np.subtract(t.embed[e.v], t.embed[e.u])
+            dirs[e.u, e.v] = v / np.linalg.norm(v)
+            dirs[e.v, e.u] = -dirs[e.u, e.v]
+        while stack:
+            x, par = stack.pop()
+            for v, k in t.adj[x]:
+                if v != par:
+                    xy[v] = xy[x] + dirs[x, v] * 2 * self.lengths[k]
+                    stack.append((v, x))
+        self.node_xy = xy
+
+    def spot(self, i, j):
+        """(limb, inner node, outer node, distance from inner node) of lattice vertex (i, j)."""
+        o, p = self.owner[i, j], self.pos[i, j]
+        for k, a, b, s, e in self.route[o]:
+            if p <= e:
+                return k, a, b, p - s
+        return k, a, b, e - s
+
+    def _crease(self):
+        G = self.G
+        even = lambda i, j: (i + j) % 2 == 0
+        self.tris = []                  # lattice corners, counter-clockwise
+        self.run = []                   # 0: depth changes with x, 1: with y
+        cell = {}
+        for i in range(G):
+            for j in range(G):
+                a, b, c, d = (i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)
+                pair = ((a, b, c), (a, c, d)) if even(i, j) else ((a, b, d), (b, c, d))
+                for tri in pair:
+                    odd = next(v for v in tri if not even(*v))
+                    ex = next(v for v in tri if v != odd and v[1] == odd[1])
+                    ey = next(v for v in tri if v != odd and v[0] == odd[0])
+                    dx = self.pos[ex] != self.pos[odd]
+                    dy = self.pos[ey] != self.pos[odd]
+                    if dx == dy:
+                        raise FigureError("This layout can't be pleated flat.")
+                    cell.setdefault((i, j), []).append(len(self.tris))
+                    self.tris.append(tri)
+                    self.run.append(0 if dx else 1)
+        self.cell = cell
+        # height of each vertex: 0 or 1 (half units)
+        self.z = np.zeros((G + 1, G + 1), int)
+        seen = {}
+        for tri, r in zip(self.tris, self.run):
+            for v in tri:
+                h = v[1 - r] % 2
+                if seen.setdefault(v, h) != h:
+                    raise FigureError("This layout can't be pleated flat.")
+                self.z[v] = h
+        users = defaultdict(list)
+        for k, tri in enumerate(self.tris):
+            for a, b in zip(tri, tri[1:] + tri[:1]):
+                users[min(a, b), max(a, b)].append(k)
+        self.users = users
+        self.edges = {}                 # (a, b) -> (mv, role)
+        for (a, b), ks in users.items():
+            if len(ks) == 1:
+                self.edges[a, b] = ("B", "rim")
+                continue
+            f, g = ks
+            if a[0] != b[0] and a[1] != b[1]:           # diagonal of a cell
+                if self.run[f] != self.run[g]:
+                    self.edges[a, b] = ("?", "ridge")
+                else:
+                    self.edges[a, b] = ("F", "none")
+                continue
+            along = 0 if a[1] == b[1] else 1            # direction of this grid edge
+            if self.run[f] == along:                    # travel runs along it: a pleat
+                self.edges[a, b] = ("?", "pleat")
+                continue
+            pf = next(v for v in self.tris[f] if v not in (a, b))
+            pg = next(v for v in self.tris[g] if v not in (a, b))
+            if self.place(pf) == self.place(pg):
+                self.edges[a, b] = ("?", "turn")        # travel doubles back
+            else:
+                self.edges[a, b] = ("F", "hinge" if self._is_node(a) else "none")
+
+    def place(self, v):
+        """The point of the figure where lattice vertex v lands, in a comparable form."""
+        k, p, q, s = self.spot(*v)
+        full = 2 * int(self.lengths[k])
+        if s in (0, full):
+            return (q if s else p,)
+        return (k, s if p < q else full - s)
+
+    def _is_node(self, v):
+        k, p, q, s = self.spot(*v)
+        return s in (0, 2 * int(self.lengths[k]))
+
+    def mirror(self, v):
+        """The lattice point on the other side of the axis of symmetry."""
+        return (self.G - v[0], v[1]) if self.axis == "book" else (v[1], v[0])
+
+    def settle(self):
+        """Mountain or valley for every crease, taken from a stacking that really exists."""
+        from .layers import Stack
+        across = (lambda e: tuple(sorted((self.mirror(e[0]), self.mirror(e[1]))))) if self.axis else None
+        for e, mv in Stack(self).solve(across).items():
+            self.edges[e] = (mv, self.edges[e][1])
+        for e, (mv, role) in self.edges.items():
+            if mv == "?":
+                self.edges[e] = ("F", "none")
+        return self
+
+    def limb_of(self, k):
+        """(limb, spare paper?) of triangle k."""
+        tri = self.tris[k]
+        v = max(tri, key=lambda q: self.pos[q])
+        return self.spot(*v)[0], bool(min(self.depth[q] for q in tri) < 0)
+
+    def creases(self, blind=False):
+        """Creases joined into straight runs: [(a, b, mv, role)].
+
+        blind: ignore direction, so a diagonal that alternates stays one long fold.
+        """
+        out, runs = [], defaultdict(dict)
+        for (a, b), (mv, role) in self.edges.items():
+            if mv in ("M", "V") :
+                d = (b[0] - a[0], b[1] - a[1])
+                mv = "" if blind else mv
+                runs[d, a[0] * d[1] - a[1] * d[0], mv, "ridge" if role == "ridge" else "line"][a] = b
+        for (d, _, mv, role), step in runs.items():
+            ends = set(step.values())
+            for a in sorted(step):
+                if a not in ends:
+                    b = a
+                    while b in step:
+                        b = step[b]
+                    out.append((a, b, mv, role))
+        return out
+
+    def frames(self, count=24, iters=140):
+        """Approximate motion from the flat sheet to the folded base."""
+        G = self.G
+        V = [(i, j) for i in range(G + 1) for j in range(G + 1)]
+        ix = {v: k for k, v in enumerate(V)}
+        flat = np.array([[i, j, 0.0] for i, j in V])
+        end = []
+        for v in V:
+            k, p, q, s = self.spot(*v)
+            t = s / (2 * int(self.lengths[k]))
+            end.append([*(self.node_xy[p] * (1 - t) + self.node_xy[q] * t), float(self.z[v])])
+        end = np.array(end)
+        flat -= flat.mean(0)
+        end[:, :2] -= end[:, :2].mean(0)
+        U, _, Vt = np.linalg.svd(end[:, :2].T @ flat[:, :2])
+        end[:, :2] = end[:, :2] @ (U @ np.diag([1, np.sign(np.linalg.det(U @ Vt))]) @ Vt)
+        E = np.array([[ix[a], ix[b]] for a, b in self.users])
+        I, J = E.T
+        L = np.linalg.norm(flat[I] - flat[J], axis=1)
+        N = len(V)
+        deg = np.bincount(np.r_[I, J], minlength=N)[:, None].astype(float)
+        X, out = flat.copy(), [flat]
+        for q in range(1, count + 1):
+            t = q / count
+            X = X + (flat * (1 - t) + end * t - X) * .6
+            for _ in range(iters if q < count else 0):
+                d = X[I] - X[J]
+                l = np.linalg.norm(d, axis=1) + 1e-12
+                c = d * ((L - l) / l * .5)[:, None]
+                X = X + np.stack([np.bincount(I, c[:, a], N) - np.bincount(J, c[:, a], N) for a in range(3)], 1) / deg * 1.6
+            out.append(end if q == count else X.copy())
+        self.index = ix
+        return out
+
+    # -- checks
+    def check(self):
+        """(largest stretch, grid points that break Maekawa or Kawasaki)."""
+        worst = 0.0
+        for tri in self.tris:
+            for a, b in zip(tri, tri[1:] + tri[:1]):
+                flat = math.dist(a, b)
+                s = abs(int(self.pos[a]) - int(self.pos[b]))
+                worst = max(worst, abs(flat - math.hypot(s, self.z[a] - self.z[b])))
+        at = defaultdict(list)
+        for (a, b), (mv, role) in self.edges.items():
+            if mv in "MV" and role != "rim":
+                for v, w in ((a, b), (b, a)):
+                    at[v].append((math.atan2(w[1] - v[1], w[0] - v[0]), mv))
+        bad = 0
+        for v, es in at.items():
+            if v[0] in (0, self.G) or v[1] in (0, self.G):
+                continue
+            es.sort()
+            m = sum(1 if q == "M" else -1 for _, q in es)
+            gaps = [(es[(k + 1) % len(es)][0] - es[k][0]) % math.tau for k in range(len(es))]
+            if len(es) % 2 or abs(m) != 2 or abs(sum(gaps[::2]) - math.pi) > 1e-9:
+                bad += 1
+        return worst, bad

@@ -75,84 +75,154 @@ def _chip(p, at, text, u, fill=WHITE, ink=INK):
     p.drawText(r, Qt.AlignCenter, text)
 
 
-def pattern(p, rect, plan, data, u=1.0, thumb=False):
-    cp = plan.cp
-    W, H = plan.paper
-    fr = Frame(rect, (0, 0), (W, H), 8 * u if thumb else 34 * u)
-    p.setPen(pen(LINE if not thumb else SOFT, 1.0 * u))
-    p.setBrush(QColor("#DCE1E8"))
-    p.drawPolygon(fr.poly([(0, 0), (W, 0), (W, H), (0, H)]))
-    p.setBrush(tint(PAPER["front"]))
-    p.setPen(pen(INK, (1.0 if thumb else 1.8) * u))
-    p.drawPolygon(fr.poly(cp.corners))
-    show, now = data.get("show", set()), data.get("now", set())
-    if plan.axis is not None and not thumb:
-        a, b = plan.axis
-        c = QColor(INK)
-        c.setAlphaF(.28)
-        p.setPen(pen(c, 7 * u))
+def _arrow(p, a, b, u, bow=.28):
+    """Curved arrow showing which edge lands where."""
+    d = QPointF(b.x() - a.x(), b.y() - a.y())
+    c = QPointF((a.x() + b.x()) / 2 + d.y() * bow, (a.y() + b.y()) / 2 - d.x() * bow)
+    path = QPainterPath(a)
+    path.quadTo(c, b)
+    p.setBrush(Qt.NoBrush)
+    p.setPen(pen(INK, 2.6 * u))
+    p.drawPath(path)
+    t = math.atan2(b.y() - c.y(), b.x() - c.x())
+    p.setBrush(INK)
+    p.setPen(pen(INK, 1 * u))
+    p.drawPolygon(QPolygonF([QPointF(b.x() + 2 * u * math.cos(t), b.y() + 2 * u * math.sin(t))] + [
+        QPointF(b.x() - 13 * u * math.cos(t + q), b.y() - 13 * u * math.sin(t + q)) for q in (.42, -.42)]))
+
+
+def _numbers(p, fr, G, unit, u):
+    """Line numbers along the bottom and left edges."""
+    every = 1 if G <= 16 else 2
+    font(p, 10.5 * u)
+    p.setPen(INK)
+    for q in range(0, G + 1, every):
+        a, b = fr((q * unit, 0)), fr((0, q * unit))
+        p.drawText(QRectF(a.x() - 14 * u, a.y() + 3 * u, 28 * u, 14 * u), Qt.AlignCenter, str(q))
+        p.drawText(QRectF(b.x() - 25 * u, b.y() - 7 * u, 20 * u, 14 * u), Qt.AlignRight | Qt.AlignVCenter, str(q))
+
+
+def _creases(p, fr, plan, which, w):
+    for k in which:
+        a, b, mv, _ = plan.creases[k]
+        p.setPen(pen({"M": MOUNTAIN, "V": VALLEY}[mv], w, mv))
         p.drawLine(fr(a), fr(b))
-    for k, c in enumerate(cp.creases):
-        if k not in show and k not in now:
-            continue
-        old = bool(now) and k not in now
-        col = {"M": MOUNTAIN, "V": VALLEY, "F": SOFT}[c["mv"]]
-        if old:
-            col = QColor(col)
-            col.setAlphaF(0.35)
-        w = (0.9 if thumb else 1.1 if old else 3.0 if now else 1.9) * u
-        p.setPen(pen(col, w, c["mv"] if not thumb and c["mv"] != "F" else None))
-        p.drawLine(fr(cp.flat[c["a"]]), fr(cp.flat[c["b"]]))
+
+
+def sheet(p, rect, plan, data, u=1.0, thumb=False, limbs=None, seen=()):
+    """The open sheet with its grid.  Coordinates are grid lines."""
+    G = plan.G
+    fr = Frame(rect, (0, 0), (G, G), 6 * u if thumb else 32 * u)
+    p.setPen(pen(INK, 1.6 * u))
+    p.setBrush(tint(PAPER["front"], .86 if limbs else .8))
+    p.drawPolygon(fr.poly([(0, 0), (G, 0), (G, G), (0, G)]))
+    if limbs:
+        for k, tri in enumerate(plan.g.tris):
+            limb, spare = plan.region[k]
+            if spare or limb not in limbs and limb not in seen:
+                continue
+            c = QColor(PAPER["front"]) if limb in limbs else tint(PAPER["front"], .62)
+            p.setPen(pen(c, .6 * u))
+            p.setBrush(c)
+            p.drawPolygon(fr.poly(tri))
+    n = data.get("grid", 0)
+    if n > 1:
+        p.setPen(pen(QColor("#A9B1BF"), .8 * u))
+        for q in range(1, n):
+            v = q * G / n
+            p.drawLine(fr((v, 0)), fr((v, G)))
+            p.drawLine(fr((0, v)), fr((G, v)))
+    if data.get("axis") and plan.axis:
+        c = QColor(INK)
+        c.setAlphaF(.25)
+        p.setPen(pen(c, 8 * u))
+        p.drawLine(*((fr((0, 0)), fr((G, G))) if plan.axis == "diagonal" else (fr((G / 2, 0)), fr((G / 2, G)))))
+    for v in data.get("new", []):
+        p.setPen(pen(VALLEY, 2.2 * u, "V"))
+        p.drawLine(fr((v, 0)), fr((v, G)))
+        p.drawLine(fr((0, v)), fr((G, v)))
+    if data.get("new"):
+        new = data["new"]
+        if len(new) == 1:
+            _arrow(p, fr((0, G * .7)), fr((G, G * .7)), u)
+            _arrow(p, fr((G * .3, 0)), fr((G * .3, G)), u)
+        else:
+            for q, v in enumerate(new[:max(1, min(3, len(new) // 2))]):     # the left edge lands on line 2v
+                h = G * (.88 - .16 * q)
+                _arrow(p, fr((0, h)), fr((2 * v, h)), u)
+            _arrow(p, fr((G, G * .3)), fr((G - 2 * new[0], G * .3)), u, -.28)
+            _arrow(p, fr((G * .62, 0)), fr((G * .62, 2 * new[0])), u)
+            _arrow(p, fr((G * .74, G)), fr((G * .74, G - 2 * new[0])), u, -.28)
+    if data.get("arrow"):
+        a, b = data["arrow"]
+        p.setPen(pen(VALLEY, 2.6 * u, "V"))
+        p.drawLine(fr((0, 0)), fr((G, G)))
+        _arrow(p, fr(a), fr(b), u, .2)
+    if data.get("old"):
+        _creases(p, fr, plan, data["old"], (1.8 if G <= 16 else 1.2) * u)
+    if limbs:
+        inside = {v for k, tri in enumerate(plan.g.tris) if plan.region[k][0] in limbs and not plan.region[k][1] for v in tri}
+        for (a, b), (mv, _) in plan.g.edges.items():
+            if mv in ("M", "V") and a in inside and b in inside:
+                p.setPen(pen({"M": MOUNTAIN, "V": VALLEY}[mv], (2.0 if G <= 16 else 1.3) * u))
+                p.drawLine(fr(a), fr(b))
+    for a, b in data.get("lines", []):
+        p.setPen(pen(SOFT, 1.2 * u))
+        p.drawLine(fr(a), fr(b))
+    for a, b in data.get("now", []):
+        p.setPen(pen(VALLEY, 3.2 * u, "V"))
+        p.drawLine(fr(a), fr(b))
     if thumb:
         return
-    for v in data.get("marks", []) + data.get("dots", []):
+    if data.get("numbers"):
+        _numbers(p, fr, G, 1, u)
+    dots = data.get("dots", [])
+    for v in dots:
         p.setPen(Qt.NoPen)
         p.setBrush(INK)
-        p.drawEllipse(fr(cp.flat[v]), 4 * u, 4 * u)
-    mode = data.get("labels", "none")
-    if mode == "all":
-        active = {v for k in now for v in (cp.creases[k]["a"], cp.creases[k]["b"])}
-        for v in active:
-            if v not in plan.rim and v in plan.label:
-                q = fr(cp.flat[v])
-                p.setPen(Qt.NoPen)
-                p.setBrush(INK)
-                p.drawEllipse(q, 3 * u, 3 * u)
-                _chip(p, _clear_spot(plan, fr, v, active, u), plan.label[v], u)
-    if mode in ("all", "corners"):
-        mid = cp.corners.mean(0)
-        for i, v in plan.vert.items():
-            d = cp.corners[i] - mid
-            d = d / (np.linalg.norm(d) + 1e-9)
-            q = fr(cp.corners[i])
-            _chip(p, QPointF(q.x() + d[0] * 17 * u, q.y() - d[1] * 17 * u), plan.label[v], u, INK, WHITE)
-            if mode == "corners" and plan.tree.name(plan.tree.leaves[i]):
-                font(p, 12 * u)
-                p.setPen(INK)
-                p.drawText(QRectF(q.x() - d[0] * 34 * u - 60 * u, q.y() + d[1] * 34 * u - 9 * u, 120 * u, 18 * u),
-                           Qt.AlignCenter, plan.tree.name(plan.tree.leaves[i]))
+        p.drawEllipse(fr(v), 4.5 * u, 4.5 * u)
+    if len(dots) <= 12:
+        put = []
+        for v in dots:
+            c = fr(v)
+            for dx, dy in ((24, -13), (-24, -13), (24, 13), (-24, 13), (0, -20), (0, 20), (38, 0), (-38, 0)):
+                at = QPointF(c.x() + dx * u, c.y() + dy * u)
+                if all(abs(at.x() - o.x()) > 40 * u or abs(at.y() - o.y()) > 21 * u for o in put):
+                    break
+            put.append(at)
+            _chip(p, at, f"{v[0]},{v[1]}", u)
+    if data.get("tips") or limbs:
+        for i, n in enumerate(plan.tree.leaves):
+            if limbs and not any(k in limbs for _, k in plan.tree.adj[n]):
+                continue
+            _chip(p, fr(plan.g.points[i] * 2), plan.letter[n], u, INK, WHITE)
 
 
-def _clear_spot(plan, fr, v, active, u):
-    """Direction around a point that is farthest from the creases and other points near it."""
-    cp, q = plan.cp, fr(plan.cp.flat[v])
-    dirs = []
-    for c in cp.creases:
-        if v in (c["a"], c["b"]):
-            w = c["b"] if c["a"] == v else c["a"]
-            t = fr(cp.flat[w])
-            dirs.append(math.atan2(t.y() - q.y(), t.x() - q.x()))
-    others = [fr(cp.flat[w]) for w in active if w != v]
-    best = None
-    for k in range(16):
-        a = k * math.tau / 16
-        gap = min((abs((a - d + math.pi) % math.tau - math.pi) for d in dirs), default=3)
-        at = QPointF(q.x() + 18 * u * math.cos(a), q.y() + 18 * u * math.sin(a))
-        crowd = min((math.hypot(at.x() - o.x(), at.y() - o.y()) for o in others), default=99 * u)
-        score = min(gap, 1.0) + min(crowd / (24 * u), 1.6)
-        if best is None or score > best[0]:
-            best = (score, at)
-    return best[1]
+def limb_step(p, rect, plan, data, u=1.0):
+    """Which paper becomes which limb."""
+    w, h = rect.width(), rect.height()
+    if w > 1.3 * h:
+        left = QRectF(rect.x(), rect.y(), w * .56, h)
+        right = QRectF(rect.x() + w * .57, rect.y() + h * .12, w * .43, h * .76)
+    else:                                               # printed page: figure under the sheet
+        left = QRectF(rect.x(), rect.y(), w, h * .7)
+        right = QRectF(rect.x() + w * .2, rect.y() + h * .7, w * .6, h * .3)
+    sheet(p, left, plan, {"grid": plan.G, "numbers": True}, u, limbs=set(data["limbs"]), seen=set(data["seen"]))
+    finished(p, right, plan, u=u, labels=False, mark=data["limbs"])
+
+
+def square(p, rect, plan, u=1.0):
+    w, h = plan.sheet
+    s = min(w, h)
+    fr = Frame(rect, (0, 0), (w, h), 30 * u)
+    p.setPen(pen(INK, 1.6 * u))
+    p.setBrush(tint(PAPER["front"], .8))
+    p.drawPolygon(fr.poly([(0, 0), (w, 0), (w, h), (0, h)]))
+    p.setBrush(QColor("#DCE1E8"))
+    p.drawPolygon(fr.poly([(0, s), (s, s), (s, h), (0, h)] if h > w else [(s, 0), (w, 0), (w, s), (s, s)]))
+    p.setPen(pen(VALLEY, 2.6 * u, "V"))
+    p.drawLine(fr((0, 0)), fr((s, s)))
+    _arrow(p, fr((s * .55, 0)), fr((0, s * .55)), u, -.2) if h > w else _arrow(p, fr((0, s * .55)), fr((s * .55, 0)), u, .2)
 
 
 def layers(p, rect, plan, data, u=1.0, thumb=False):
@@ -164,7 +234,7 @@ def layers(p, rect, plan, data, u=1.0, thumb=False):
     if two:
         panels.append((QRectF(rect.x() + w + gap, rect.y(), w, rect.height()), data["after"], False))
     for r, stack, first in panels:
-        fr = Frame(r, (-.03, -.03 * H), (W * 1.03, H * 1.03), 10 * u)
+        fr = Frame(r, (-.03, -.03 * H), (W * 1.03, H * 1.03), 24 * u)
         for poly, up in reversed(stack):
             p.setPen(pen(INK, 1.3 * u))
             p.setBrush(PAPER["front" if up else "back"])
@@ -183,12 +253,12 @@ def layers(p, rect, plan, data, u=1.0, thumb=False):
                 p.fillPath(q.intersected(half), QColor(30, 39, 64, 70))
             p.setPen(pen(MOUNTAIN, 3 * u, "M"))
             p.drawLine(fr(a - d * .03), fr(b + d * .03))
-        if data.get("target") is not None and not data.get("done"):
-            c = QColor(INK)
-            c.setAlphaF(.55)
-            p.setPen(pen(c, 1.1 * u))
-            p.setBrush(Qt.NoBrush)
-            p.drawPolygon(fr.poly(data["target"]))
+        if first and data["a"] is not None and not thumb:
+            _numbers(p, fr, plan.G, 1 / plan.G, u)
+            for q in data.get("dots", []):
+                p.setPen(Qt.NoPen)
+                p.setBrush(INK)
+                p.drawEllipse(fr(q), 4 * u, 4 * u)
     if two:
         c = QPointF(rect.center())
         p.setPen(pen(INK, 2.4 * u))
@@ -198,70 +268,70 @@ def layers(p, rect, plan, data, u=1.0, thumb=False):
 
 
 def solid(p, rect, plan, t, spin=(-0.5, 0.95), u=1.0, labels=True):
-    """The paper part-way through the collapse; t runs 0 (flat) to 1 (base)."""
-    cp, frames = plan.cp, plan.frames()
+    """The paper part-way through closing; t runs 0 (flat) to 1 (base)."""
+    g, frames = plan.g, plan.frames()
     x = min(max(t, 0), 1) * (len(frames) - 1)
     i = min(int(x), len(frames) - 2)
     P = frames[i] * (1 - (x - i)) + frames[i + 1] * (x - i)
     yaw, pitch = spin
     Rz = np.array([[math.cos(yaw), -math.sin(yaw), 0], [math.sin(yaw), math.cos(yaw), 0], [0, 0, 1]])
     Rx = np.array([[1, 0, 0], [0, math.cos(pitch), math.sin(pitch)], [0, -math.sin(pitch), math.cos(pitch)]])
-    # screen x right, y up, depth towards the viewer
-    Q = (P - (P.max(0) + P.min(0)) / 2) @ Rz.T @ Rx.T
+    Q = (P - (P.max(0) + P.min(0)) / 2) @ Rz.T @ Rx.T       # x right, y up, z towards the viewer
     lo, hi = Q[:, :2].min(0), Q[:, :2].max(0)
-    grow = np.maximum(.4 - (hi - lo), 0) / 2
-    fr = Frame(rect, lo - grow, hi + grow, 42 * u)
-    light = np.array([-.35, .5, .8])
-    light = light / np.linalg.norm(light)
-
-    def depth(k):                                       # where layers touch, the outside is in front
-        V = Q[cp.faces[k]]
-        n = sum(np.cross(V[j] - V[0], V[j + 1] - V[0]) for j in range(1, len(V) - 1))
-        return V[:, 2].mean() + (.02 if n[2] > 0 else 0)
-
-    order = sorted(range(len(cp.faces)), key=depth)
+    fr = Frame(rect, lo, hi, 42 * u)
+    ix = g.index
+    T = np.array([[ix[v] for v in tri] for tri in g.tris])
+    V = Q[T]
+    n = np.cross(V[:, 1] - V[:, 0], V[:, 2] - V[:, 0])
+    n = n / (np.linalg.norm(n, axis=1)[:, None] + 1e-12)
+    light = np.array([-.35, .5, .8]) / np.linalg.norm([-.35, .5, .8])
+    shade = .72 + .28 * np.abs(n @ light)
+    order = np.argsort(V[:, :, 2].mean(1) + np.where(n[:, 2] > 0, .1, 0))
+    front, back = PAPER["front"], PAPER["back"]
     for k in order:
-        f = cp.faces[k]
-        V = Q[f]
-        n = sum(np.cross(V[j] - V[0], V[j + 1] - V[0]) for j in range(1, len(f) - 1))
-        L = np.linalg.norm(n)
-        if L < 1e-10:
-            continue
-        n = n / L
-        base = PAPER["front" if n[2] > 0 else "back"]
-        s = 0.72 + 0.28 * abs(float(n @ light))
+        base, s = (front if n[k, 2] > 0 else back), shade[k]
         col = QColor(int(base.red() * s), int(base.green() * s), int(base.blue() * s))
-        poly = QPolygonF([fr(q) for q in V])
         p.setPen(pen(col, .8 * u))
         p.setBrush(col)
-        p.drawPolygon(poly)
-        for a, b in zip(f, f[1:] + f[:1]):
-            mv, role = cp.edges[min(a, b), max(a, b)]
-            if role == "contour" or mv == "F":
+        p.drawPolygon(QPolygonF([fr(q) for q in V[k]]))
+        tri = g.tris[k]
+        for a, b in zip(tri, tri[1:] + tri[:1]):
+            mv = g.edges[min(a, b), max(a, b)][0]
+            if mv == "F":
                 continue
             c = QColor({"M": MOUNTAIN, "V": VALLEY, "B": INK}[mv])
-            p.setPen(pen(c, (1.6 if mv == "B" else 1.1) * u))
-            p.drawLine(fr(Q[a]), fr(Q[b]))
+            c.setAlphaF(.75)
+            p.setPen(pen(c, (1.3 if mv == "B" else .8) * u))
+            p.drawLine(fr(Q[ix[a]]), fr(Q[ix[b]]))
     if labels:
-        mid = np.mean([Q[v] for v in plan.vert.values()], axis=0)
-        for i, v in plan.vert.items():
-            d = Q[v][:2] - mid[:2]
+        mid = Q[:, :2].mean(0)
+        put = []
+        for i, leaf in enumerate(plan.tree.leaves):
+            q = Q[ix[tuple(int(c) * 2 for c in g.points[i])]]
+            d = q[:2] - mid
             d = d / (np.linalg.norm(d) + 1e-9)
-            q = fr(Q[v])
-            _chip(p, QPointF(q.x() + d[0] * 18 * u, q.y() - d[1] * 18 * u), plan.label[v], u, INK, WHITE)
+            c = fr(q)
+            for far in (18, 31, 44, 57):
+                at = QPointF(c.x() + d[0] * far * u, c.y() - d[1] * far * u)
+                if all(abs(at.x() - o.x()) > 23 * u or abs(at.y() - o.y()) > 20 * u for o in put):
+                    break
+            put.append(at)
+            _chip(p, at, plan.letter[leaf], u, INK, WHITE)
 
 
 FINISH_SPIN = (-0.32, 0.16)
 
 
-def finished(p, rect, plan, spin=FINISH_SPIN, u=1.0, thumb=False, labels=True):
+def finished(p, rect, plan, spin=FINISH_SPIN, u=1.0, thumb=False, labels=True, done=None, mark=None):
     """The posed figure in the chosen paper colours."""
-    m = plan.model
+    facets, tips = plan.model.facets(done)
+    pts = np.vstack([f[0] for f in facets])
+    centre = (pts.max(0) + pts.min(0)) / 2
     yaw, pitch = spin
     Ry = np.array([[math.cos(yaw), 0, -math.sin(yaw)], [0, 1, 0], [math.sin(yaw), 0, math.cos(yaw)]])
     Rx = np.array([[1, 0, 0], [0, math.cos(pitch), -math.sin(pitch)], [0, math.sin(pitch), math.cos(pitch)]])
     R = Rx @ Ry
-    F = [((f - m.centre) @ R.T, k, R @ n) for f, k, n in m.facets]
+    F = [((f - centre) @ R.T, k, R @ n) for f, k, n in facets]
     allp = np.vstack([f[0] for f in F])[:, :2]
     fr = Frame(rect, allp.min(0), allp.max(0), (8 if thumb else 46) * u)
     light = np.array([-.4, .75, .55])
@@ -270,46 +340,49 @@ def finished(p, rect, plan, spin=FINISH_SPIN, u=1.0, thumb=False, labels=True):
     for V, k, n in sorted(F, key=lambda f: f[0][:, 2].mean()):
         out = n[2] > 0
         base = PAPER["front" if out != (k in white) else "back"]
+        dim = mark is not None and k not in mark
+        if dim:
+            base = tint(base, .7)
         shade = 0.7 + 0.3 * abs(float(n @ light)) if out else 0.62
         col = QColor(int(base.red() * shade), int(base.green() * shade), int(base.blue() * shade))
         p.setPen(pen(col, .8 * u))
         p.setBrush(col)
         p.drawPolygon(fr.poly(V))
-        p.setPen(pen(_edge(base), (.8 if thumb else 1.3) * u))
+        p.setPen(pen(SOFT if dim else _edge(base), (.8 if thumb else 1.3) * u))
         p.drawLine(fr(V[0]), fr(V[1]))
         p.drawLine(fr(V[2]), fr(V[3]))
     if thumb or not labels:
         return
     placed = []
     for n in plan.tree.leaves:
-        at = R @ (m.tips[n] - m.centre)
-        near = next(iter(plan.tree.adj[n]))[1]
-        path = m.paths[near]
-        q = R @ (np.array([*path[-2], m.tips[n][2]]) - m.centre)
-        d = at[:2] - q[:2]
+        at = R @ (tips[n] - centre)
+        k = plan.tree.adj[n][0][1]
+        inner = np.mean([f.mean(0) for f, q, _ in F if q == k], axis=0)
+        d = at[:2] - inner[:2]
         d = d / (np.linalg.norm(d) + 1e-9)
         c = fr(at)
-        text = plan.tree.name(n) or plan.letter[n]
         for far in (17, 30, 43, 56):                    # step outwards until the label has room
             spot = QPointF(c.x() + d[0] * far * u, c.y() - d[1] * far * u)
             if all(abs(spot.x() - o.x()) > 23 * u or abs(spot.y() - o.y()) > 20 * u for o in placed):
                 break
         placed.append(spot)
-        _chip(p, spot, text, u, INK, WHITE)
+        _chip(p, spot, plan.tree.names.get(n) or plan.letter[n], u, INK, WHITE)
 
 
 def step(p, rect, plan, s, u=1.0, t=None, spin=None):
-    turn = spin or (-0.5, 0.95)
-    if s.kind == "pattern":
-        pattern(p, rect, plan, s.data, u)
+    d = s.data
+    if s.kind == "sheet":
+        sheet(p, rect, plan, d, u)
+    elif s.kind == "square":
+        square(p, rect, plan, u)
+    elif s.kind == "limb":
+        limb_step(p, rect, plan, d, u)
     elif s.kind == "layers":
-        layers(p, rect, plan, s.data, u)
+        layers(p, rect, plan, d, u)
     elif s.kind == "collapse":
-        solid(p, rect, plan, s.data["to"] if t is None else t, turn, u)
-    elif s.kind == "base":
-        solid(p, rect, plan, 1.0 if t is None else t, turn, u)
-    elif s.kind == "pose":
-        finished(p, rect, plan, spin or FINISH_SPIN, u)
+        solid(p, rect, plan, d["to"] if t is None else t, spin or (-0.5, 0.95), u)
+    elif s.kind == "finish":
+        finished(p, rect, plan, spin or FINISH_SPIN, u, done=d.get("done"), mark=d.get("mark"))
 
 
 # ------------------------------------------------------------------ files
@@ -375,25 +448,35 @@ def save_template(path, plan):
         p.setRenderHint(QPainter.Antialiasing)
         mm = 300 / 25.4
         x0, y0 = (page[0] - W) / 2 * mm, 8 * mm
-        fr = Frame(QRectF(x0, y0, W * mm, H * mm), (0, 0), plan.paper)
-        cp = plan.cp
+        G = plan.G
+        fr = Frame(QRectF(x0, y0, W * mm, H * mm), (0, 0), (G, G))
+        p.setPen(pen(LINE, .12 * mm))
+        for q in range(1, G):
+            p.drawLine(fr((q, 0)), fr((q, G)))
+            p.drawLine(fr((0, q)), fr((G, q)))
         p.setPen(pen(INK, .25 * mm))
-        p.drawPolygon(fr.poly([(0, 0), (plan.paper[0], 0), plan.paper, (0, plan.paper[1])]))
-        p.setPen(pen(INK, .4 * mm))
-        p.drawPolygon(fr.poly(cp.corners))
-        for c in cp.creases:
-            p.setPen(pen({"M": MOUNTAIN, "V": VALLEY, "F": SOFT}[c["mv"]], .3 * mm, c["mv"] if c["mv"] != "F" else None))
-            p.drawLine(fr(cp.flat[c["a"]]), fr(cp.flat[c["b"]]))
+        p.setBrush(Qt.NoBrush)
+        p.drawPolygon(fr.poly([(0, 0), (G, 0), (G, G), (0, G)]))
+        _creases(p, fr, plan, range(len(plan.creases)), .28 * mm)
         p.setPen(INK)
         font(p, 3 * mm)
         p.drawText(QRectF(x0, y0 + (H + 2) * mm, W * mm, 12 * mm), Qt.TextWordWrap,
                    f"Print at 100% (not “fit to page”). The outer square must measure {plan.paper_cm[0]:g} × {plan.paper_cm[1]:g} cm. "
-                   "Red dash-dot: mountain. Blue dashed: valley. Grey: crease lightly.")
+                   "Red dash-dot: mountain. Blue dashed: valley. Grey grid lines stay flat.")
     finally:
         p.end()
     return page
 
 
 def save_fold(path, plan):
+    """The crease pattern in the open FOLD format (opens in Origami Simulator)."""
+    g = plan.g
+    V = sorted({v for tri in g.tris for v in tri})
+    ix = {v: k for k, v in enumerate(V)}
+    data = {"file_spec": 1.1, "file_creator": "Foldwright", "file_classes": ["singleModel"], "frame_classes": ["creasePattern"],
+            "vertices_coords": [[a / g.G, b / g.G] for a, b in V],
+            "edges_vertices": [[ix[a], ix[b]] for a, b in g.edges],
+            "edges_assignment": [mv for mv, _ in g.edges.values()],
+            "faces_vertices": [[ix[v] for v in tri] for tri in g.tris]}
     with open(path, "w", encoding="utf-8") as f:
-        json.dump(plan.cp.to_fold(), f)
+        json.dump(data, f)

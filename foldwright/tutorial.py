@@ -6,9 +6,10 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .model import Model
 from .shapes import fold_behind, simplify
 
-LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+LETTERS = [*"ABCDEFGHJKLMNPQRSTUVWXYZ", "AA", "BB", "CC"]
 
 
 @dataclass
@@ -26,6 +27,7 @@ class Plan:
         self.paper_cm = paper_cm
         self.paper = (1.0, paper_cm[1] / paper_cm[0])
         self.trim = trim
+        self.axis, self.flip = None, set()
 
     def cm(self, d):
         return f"{d * self.paper_cm[0]:.1f} cm"
@@ -92,13 +94,27 @@ class OutlinePlan(Plan):
 class BasePlan(Plan):
     """A uniaxial base from the crease-pattern engine."""
 
-    def __init__(self, cp, paper_cm, trim=False):
+    def __init__(self, cp, paper_cm, trim=False, flip=(), one_colour=False):
         super().__init__(paper_cm, trim)
+        self.one_colour = one_colour
         self.cp, self.tree = cp, cp.tree
         self.title, self.why = cp.title, cp.why
+        self.left_out = len(cp.tree.dropped)
         self._frames = None
         t = self.tree
-        self.letter = {n: LETTERS[i] for i, n in enumerate(t.leaves)}
+        self.flip = {n for n in flip if n in t.leaves}
+        self.model = Model(cp)
+        twin = t.symmetry.twin if t.symmetry else {}
+        self.letter, fresh = {}, iter(LETTERS)
+        for n in t.leaves:
+            other = twin.get(n, n)
+            self.letter[n] = self.letter[other] + "′" if other in self.letter and other != n else next(fresh)
+        if cp.partner:
+            H = self.paper[1]
+            self.axis = ((.5, 0), (.5, H)) if cp.kind == "book" else ((0, 0), (1, 1))
+        self.mirror = self._mirror_creases()
+        self.smallest = min(t.limbs[t.adj[n][0][1]].length for n in t.leaves) * cp.scale * paper_cm[0]
+        self.advice = 5 * math.ceil(max(paper_cm) * 1.2 / self.smallest / 5) if self.smallest < 1.2 else None
         self.vert = {i: int(np.argmin(np.linalg.norm(cp.flat - c, axis=1))) for i, c in enumerate(cp.corners)}
         label = {v: self.letter[t.leaves[i]] for i, v in self.vert.items()}
         # number the interior points where creases meet
@@ -113,9 +129,26 @@ class BasePlan(Plan):
             label[v] = str(k + 1)
         self.label, self.rim = label, rim
         n = len(cp.creases)
-        self.level = "Beginner" if n <= 8 else "Medium" if n <= 24 else "Hard" if n <= 55 else "Very hard"
-        self.stats = [f"{n} creases", f"longest limb {self.cm(max(e.length for e in t.limbs) * cp.scale)}", self.level]
+        self.level = "Beginner" if n <= 8 else "Medium" if n <= 24 else "Hard" if n <= 55 else "Very hard" if n <= 110 else "Expert"
+        self.stats = [f"{len(t.leaves)} of {len(t.leaves) + len(t.dropped)} limb ends", f"{n} creases",
+                      f"figure {self.cm(float(max(self.model.size[:2])))}", self.level]
         self.steps = self._steps()
+
+    def _mirror_creases(self):
+        """crease -> the matching crease on the other half of the sheet."""
+        cp = self.cp
+        if not cp.partner:
+            return {}
+        flip = (lambda q: (1 - q[0], q[1])) if cp.kind == "book" else (lambda q: (q[1], q[0]))
+        key = lambda *pq: tuple(sorted((round(float(x), 3), round(float(y), 3)) for x, y in pq))
+        at = [np.array([cp.flat[c["a"]], cp.flat[c["b"]]]) for c in cp.creases]
+        out = {}
+        for k, P in enumerate(at):
+            Q = np.array([flip(P[0]), flip(P[1])])
+            near = min(range(len(at)), key=lambda j: min(np.abs(at[j] - Q).max(), np.abs(at[j][::-1] - Q).max()))
+            if min(np.abs(at[near] - Q).max(), np.abs(at[near][::-1] - Q).max()) < 1e-3:
+                out[k] = near
+        return out
 
     def tip(self, n):
         return f"{self.letter[n]} ({self.tree.name(n)})" if self.tree.name(n) else self.letter[n]
@@ -144,20 +177,33 @@ class BasePlan(Plan):
         n = len(cp.corners)
         L = self.letter
         out = [Step("What you are going to fold",
-                    f"Use a sheet of {self.paper_cm[0]:g} × {self.paper_cm[1]:g} cm, coloured side up. Thin, strong paper works best. "
+                    f"Use a sheet of {self.paper_cm[0]:g} × {self.paper_cm[1]:g} cm. "
+                    + ("Both sides are the same colour, so either can face up. " if self.one_colour else
+                       "Start with the front colour facing you: it ends up on the outside, and the back colour stays hidden inside. ")
+                    + (f"The smallest tip will be only {self.smallest:.1f} cm. A sheet of about {self.advice} cm makes it comfortable. "
+                       if self.advice else "") + "Thin, strong paper works best. "
                     "Red dash-dot lines are mountain folds (the crease points up at you). Blue dashed lines are valley folds "
                     "(the crease points away).\n\nTip: print the full-size template from the Save menu and you can skip the measuring.",
                     "pattern", {"show": set(range(len(cp.creases))), "labels": "corners"})]
         rows = "\n".join(f"•  {self.tip(l)}: {self.near(cp.corners[i])}" for i, l in enumerate(t.leaves))
         out.append(Step("Mark the corners", "Make a small pencil mark at each lettered point. Each one becomes the tip of a limb.\n" + rows,
                         "pattern", {"show": set(), "labels": "corners", "marks": [self.vert[i] for i in range(n)]}))
+        if self.axis is not None:
+            line = "from the bottom edge to the top edge" if cp.kind == "book" else "from the bottom left corner to the top right corner"
+            middle = [self.tip(l) for i, l in enumerate(t.leaves) if cp.partner[i] == i]
+            out.append(Step("Fold the axis of symmetry",
+                            f"Fold the sheet in half along the wide grey line, {line}, and unfold. "
+                            + (f"On this line: {', '.join(middle)}. " if middle else "")
+                            + "Letters with a ′ are the mirror twins of the plain ones. Every crease on one half repeats on the other, "
+                            "so the next steps show both at once.", "pattern", {"show": set(), "labels": "corners"}))
         out += self._excess(cp.corners, "outer line")
 
         shown = set()
 
         def crease_step(title, text, idx, **data):
             nonlocal shown
-            idx = set(idx) - shown
+            idx = set(idx) | {self.mirror[k] for k in idx if k in self.mirror}
+            idx -= shown
             if not idx:
                 return
             out.append(Step(title, text, "pattern", {"show": set(shown), "now": idx, "labels": "all", **data}))
@@ -173,18 +219,29 @@ class BasePlan(Plan):
         for i, leaf in enumerate(t.leaves):
             v = self.vert[i]
             idx = [k for k, c in C if c["role"] == "ridge" and v in (c["a"], c["b"])]
+            both = cp.partner and cp.partner[i] != i
+            if both and set(idx) <= shown:
+                continue
             pairs = [(L[t.leaves[a]], L[t.leaves[b]]) for q, a, b in cp.rules if q == i]
             me = L[leaf]
             how = " Then ".join(f"lay line {me}–{a} on top of line {me}–{b}." for a, b in pairs)
             ends = [self.label.get(c["b"] if c["a"] == v else c["a"]) for k, c in C if k in idx]
             stop = ", ".join(e for e in ends if e)
-            crease_step(f"Halve corner {self.tip(leaf)}",
+            crease_step(f"Halve corner {self.tip(leaf)}" + (f" and its twin {L[t.leaves[cp.partner[i]]]}" if both else ""),
                         f"{how[:1].upper() + how[1:]} Crease only the part from {me}"
-                        + (f" to point {stop}" if stop else " as far as the red line shows") + ", then unfold. These are mountain folds.", idx)
+                        + (f" to point {stop}" if stop else " as far as the red line shows") + ", then unfold. These are mountain folds."
+                        + (" Do the same on the other half." if both else ""), idx)
         inner = [k for k, c in C if c["role"] in ("ridge", "gusset") and k not in shown]
         inner.sort(key=lambda k: -cp.fold[[C[k][1]["a"], C[k][1]["b"]]][:, 2].min())
         inner = inner[::-1]
-        size = 4
+        if self.mirror:                                 # list each mirrored pair once
+            seen, once = set(), []
+            for k in inner:
+                if k not in seen:
+                    once.append(k)
+                    seen |= {k, self.mirror.get(k, k)}
+            inner = once
+        size = 4 if len(inner) < 24 else 6
         for q in range(0, len(inner), size):
             part = inner[q:q + size]
             words = []
@@ -195,7 +252,7 @@ class BasePlan(Plan):
             more = f" ({q // size + 1} of {-(-len(inner) // size)})" if len(inner) > size else ""
             crease_step("Connect the inner points" + more,
                         "Crease only between the two points each time, then unfold. Scoring along a ruler with an empty pen helps.\n"
-                        + "\n".join(words), part)
+                        + "\n".join(words) + ("\nRepeat each one on the other half." if self.mirror else ""), part)
         nodes = []
         for k, c in C:
             if c["role"] == "hinge" and c["node"] not in nodes:
@@ -209,6 +266,9 @@ class BasePlan(Plan):
                         spots.append(self._side(v))
             near = [self.tip(x) for x, _ in t.adj[node] if x in L]
             who = " and ".join([", ".join(near[:-1]), near[-1]] if len(near) > 1 else near) or "the body"
+            if set(idx) <= shown:
+                continue
+            j = sum(q.title.startswith("Joint") for q in out)
             crease_step(f"Joint {j + 1}: where {who} bend" + ("s" if len(near) < 2 else ""),
                         "These creases meet the edge at a right angle. Fold the edge back along itself so the crease passes through "
                         "the mark, then unfold. Start points:\n" + "\n".join(f"•  {s}" for s in spots)
@@ -227,42 +287,40 @@ class BasePlan(Plan):
         out.append(Step("Collapse: close the flaps",
                         "Press each limb closed so the rim of the paper lies along your stick figure. This is the finished base. "
                         "It stands up like a fence drawn along the figure.", "collapse", {"from": 0.85, "to": 1.0}))
-        flaps, self.halves = [], []
-        for k, e in enumerate(t.limbs):
-            prof = cp.limb_width(k)
-            w = max((z for _, z in prof), default=0)
-            tips = [x for x in (e.u, e.v) if x in L]
-            halve = max(0, min(2, math.ceil(math.log2(max(w / (e.length * cp.scale * .3), 1)))))
-            self.halves.append(halve)
-            if tips:
-                flaps.append((tips[0], e, w, halve))
-        out.append(Step("Find the limbs", "Press the base flat, swinging the flaps to the left or right like pages of a book. You should count these:\n"
-                        + "\n".join(f"•  {self.tip(n)}: {self.cm(e.length * cp.scale)} long" for n, e, _, _ in flaps),
-                        "base", {}))
-        lines = []
-        for h in (1, 2):
-            who = [self.tip(n) for n, _, _, q in flaps if q == h]
-            if any(q == h for q, e in zip(self.halves, t.limbs) if e.u not in L and e.v not in L):
-                who.append("the body")
-            if who:
-                lines.append(f"•  {'once' if h == 1 else 'twice'}: {', '.join(who)}")
-        if lines:
-            out.append(Step("Make the limbs thinner", "Fold these flaps in half lengthwise, wrapping the layers evenly to both sides:\n"
-                            + "\n".join(lines) + "\nThick paper may only allow one.", "pose", {"narrow": True, "bend": False}))
+        groups = {}
+        for n in t.leaves:
+            k = t.adj[n][0][1]
+            groups.setdefault(L[n].rstrip("′"), []).append((n, k))
+        rows = [f"•  {' and '.join(self.tip(n) for n, _ in g)}: {self.cm(t.limbs[g[0][1]].length * cp.scale)} long" for g in groups.values()]
+        out.append(Step("Find the limbs", "Press the base flat, swinging the flaps to the left or right like pages of a book. "
+                        "You should count these:\n" + "\n".join(rows), "base", {}))
+        thin = []
+        for g in groups.values():
+            k = g[0][1]
+            if self.model.high[k] > 1.35 * self.model.widths[k]:
+                thin.append(f"•  {' and '.join(self.tip(n) for n, _ in g)}: about {max(1, round(self.model.widths[k] * self.paper_cm[0] * 10))} mm wide")
+        if thin:
+            out.append(Step("Make the limbs thinner", "Fold the long edges of these flaps inwards, evenly on both sides, until they are "
+                            "slim:\n" + "\n".join(thin) + "\nDo the same with the body and the legs above them. "
+                            "Stop earlier if the paper gets too thick.", "pose", {}))
         bends = []
         for k, e in enumerate(t.limbs):
             P = e.points if e.v in L or e.u not in L else e.points[::-1]
             tip = e.v if e.v in L else e.u if e.u in L else None
-            S = simplify(P, e.length * .06)
-            run = 0.0
+            S = simplify(P, t.total * .008)
+            run, drawn = 0.0, np.linalg.norm(np.diff(P, axis=0), axis=1).sum()
             for a, b, c in zip(S, S[1:], S[2:]):
                 run += np.linalg.norm(b - a)
                 u, w = b - a, c - b
                 ang = abs(math.degrees(math.atan2(u[0] * w[1] - u[1] * w[0], u @ w)))
                 if ang > 14:
                     bends.append(f"•  {self.tip(tip) if tip else 'the body'}: bend {ang:.0f}°, "
-                                 f"{self.cm(min(run, e.length) * cp.scale)} from " + ("where it joins the body" if tip else "one end"))
+                                 f"{self.cm(run / drawn * e.length * cp.scale)} from " + ("where it joins the body" if tip else "one end"))
+        turned = [self.tip(n) for n in t.leaves if n in self.flip]
+        if turned and not self.one_colour:
+            out.append(Step("Show the back colour", "Open each of these tips slightly and turn it inside out, so the hidden colour comes "
+                            "to the outside (an outside reverse fold):\n" + "\n".join("•  " + x for x in turned), "pose", {}))
         out.append(Step("Pose it like your drawing", "Fold each limb out from the body to the angle in the picture."
                         + (" Then add the bends:\n" + "\n".join(bends) if bends else "")
-                        + "\n\nYou now have the basic shape. Rounding, feet and faces are up to you.", "pose", {"narrow": True, "bend": True}))
+                        + "\n\nYou now have the basic shape. Rounding, feet and faces are up to you.", "pose", {}))
         return out

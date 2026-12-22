@@ -11,12 +11,12 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPalette, QPixmap, QPolygonF, QShortcut
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame,
-                               QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMenu,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFrame,
+                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu,
                                QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QStackedWidget,
                                QVBoxLayout, QWidget)
 
-from . import draw, engine, shapes
+from . import draw, engine, shapes, symmetry
 from .draw import COLOUR, GROUND, INK, LINE, SOFT, WHITE, pen
 from .figure import FIGURES, SHAPES, Figure
 from .tutorial import BasePlan, OutlinePlan
@@ -97,7 +97,7 @@ class Canvas(QWidget):
         self.mode, self.tool = "stick", "draw"
         self.figure, self.outlines = Figure(), []
         self.stroke, self.drag, self.history = [], None, []
-        self.skeleton, self.hover = None, None
+        self.skeleton, self.hover, self.symmetry = None, None, None
 
     # -- state
     def snapshot(self):
@@ -203,11 +203,24 @@ class Canvas(QWidget):
         n = self.figure.node_at(self.pos_of(e), 20)
         if n is None or n not in self.figure.tips():
             return
-        name, ok = QInputDialog.getText(self, "Name this limb", "Name (for example: head, left arm)",
-                                        text=self.figure.names.get(n, ""))
-        if ok:
+        box = QDialog(self)
+        box.setWindowTitle("This limb")
+        col = QVBoxLayout(box)
+        col.addWidget(label("Name (for example: head, left arm)"))
+        name = QLineEdit(self.figure.names.get(n, ""))
+        name.setMaxLength(24)
+        col.addWidget(name)
+        flip = QCheckBox("Show the back colour of the paper on this tip")
+        flip.setChecked(n in self.figure.flip)
+        col.addWidget(flip)
+        ok = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        ok.accepted.connect(box.accept)
+        ok.rejected.connect(box.reject)
+        col.addWidget(ok)
+        if box.exec():
             self.snapshot()
-            self.figure.names[n] = name.strip()[:24]
+            self.figure.names[n] = name.text().strip()
+            (self.figure.flip.add if flip.isChecked() else self.figure.flip.discard)(n)
             self._done()
 
     # -- paint
@@ -246,6 +259,10 @@ class Canvas(QWidget):
     def _paint_figure(self, p):
         f = self.figure
         p.setBrush(Qt.NoBrush)
+        if self.symmetry:                               # gold band: the axis of symmetry
+            for A, B in self.symmetry[0]:
+                p.setPen(pen(COLOUR, 17))
+                p.drawPolyline(QPolygonF([QPointF(*A), QPointF(*B)]))
         for a, b in f.edges:
             A, B = np.array(f.nodes[a][:2]), np.array(f.nodes[b][:2])
             d = B - A
@@ -262,9 +279,19 @@ class Canvas(QWidget):
                 p.drawEllipse(QPointF(x, y), r, r)
             else:
                 p.setPen(pen(INK, 2))
-                p.setBrush(COLOUR if n in tips or n == hot else WHITE)
+                p.setBrush(draw.PAPER["back" if n in f.flip else "front"] if n in tips else COLOUR if n == hot else WHITE)
                 s = 7 if n == hot else 6 if n in tips else 4
                 p.drawEllipse(QPointF(x, y), s, s)
+        if self.symmetry:
+            for n, mark in self.symmetry[1].items():
+                if n in f.nodes and not f.names.get(n):
+                    x, y, r = f.nodes[n]
+                    q = f.nodes[f.neighbours(n)[0]]
+                    d = np.array([x - q[0], y - q[1]])
+                    d = d / (np.linalg.norm(d) + 1e-9) * (r + 18)
+                    draw.font(p, 12, True)
+                    p.setPen(SOFT)
+                    p.drawText(QRectF(x + d[0] - 15, y + d[1] - 9, 30, 18), Qt.AlignCenter, mark)
         draw.font(p, 13)
         p.setPen(INK)
         for n in tips:
@@ -283,12 +310,15 @@ class Viewer(QWidget):
         self.setMinimumSize(420, 380)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.plan = self.step = None
-        self.t, self.spin, self.grab = 1.0, [-0.5, 0.95], None
+        self.t, self.spin, self.grab = 1.0, None, None
         self.timer = QTimer(self)
         self.timer.setInterval(33)
         self.timer.timeout.connect(self._tick)
 
     def show_step(self, plan, step, animate=True):
+        kind = lambda q: q is not None and q.kind == "pose"
+        if kind(step) != kind(self.step):
+            self.spin = None                            # each kind of picture has its own best angle
         self.plan, self.step = plan, step
         self.timer.stop()
         if step is not None and step.kind == "collapse":
@@ -297,7 +327,7 @@ class Viewer(QWidget):
                 self.timer.start()
         else:
             self.t = 1.0
-        self.setCursor(Qt.OpenHandCursor if step is not None and step.kind in ("collapse", "base") else Qt.ArrowCursor)
+        self.setCursor(Qt.OpenHandCursor if step is not None and step.kind in ("collapse", "base", "pose") else Qt.ArrowCursor)
         self.update()
 
     def replay(self):
@@ -324,7 +354,10 @@ class Viewer(QWidget):
         if self.grab is not None:
             d = e.position() - self.grab
             self.grab = e.position()
-            self.spin = [self.spin[0] + d.x() * .01, min(1.55, max(-.2, self.spin[1] - d.y() * .01))]
+            pose = self.step is not None and self.step.kind == "pose"
+            a, b = self.spin or (draw.FINISH_SPIN if pose else (-0.5, 0.95))
+            self.spin = ([a - d.x() * .01, min(1.5, max(-1.5, b + d.y() * .01))] if pose else
+                         [a + d.x() * .01, min(1.55, max(-.2, b - d.y() * .01))])
             self.update()
 
     def paintEvent(self, _):
@@ -368,7 +401,7 @@ class Card(QPushButton):
             q.setRenderHint(QPainter.Antialiasing)
             r = QRectF(0, 0, 112, 112)
             if isinstance(self.plan, BasePlan):
-                draw.pattern(q, r, self.plan, {"show": set(range(len(self.plan.cp.creases)))}, .9, True)
+                draw.finished(q, r, self.plan, u=.8, thumb=True)
             else:
                 draw.layers(q, r, self.plan, self.plan.steps[-1].data, .8, True)
             q.end()
@@ -404,6 +437,42 @@ class Worker(QThread):
             self.failed.emit("Something went wrong while working this out. Try changing the drawing a little.")
 
 
+def tree_plans(nodes, edges, names, job, paper, flip, progress):
+    """Full-detail options first, then one simpler base if the figure has many small parts."""
+    def solve(min_part, bundle, starts, share):
+        tree = engine.build_tree(nodes, edges, names, min_part, bundle)
+        sym = symmetry.find(tree) if job.get("symmetric", True) else None
+        if sym:
+            tree = symmetry.arrange(tree, sym)
+        return engine.design(tree, paper, starts, (lambda f: progress(share[0] + f * (share[1] - share[0]))) if progress else None)
+
+    found, problem = [], None
+    try:
+        found = solve(0.006, 0, 14, (0, .75))
+    except engine.FigureError as e:
+        problem = e
+    full = len(found[0].tree.leaves) if found else 99
+    if full > 6:
+        try:
+            easy = solve(0.02, 0.07, 10, (.75, 1))[0]
+            if len(easy.tree.leaves) < full:
+                n = len(easy.tree.dropped)
+                easy.title = "Simpler base"
+                easy.why = f"Leaves out {n} small tips such as fingers, so there is far less to fold. Good for a first try."
+                found = found[:3] + [easy]
+        except engine.FigureError:
+            pass
+    if not found:
+        raise problem
+    tip = lambda t, n: t.limbs[t.adj[n][0][1]].length
+    first = found[0].tree
+    plans = []
+    for cp in found:                                    # a bundled tip is a whole leg: don't recolour that
+        keep = {n for n in flip if n in cp.tree.leaves and n in first.leaves and tip(cp.tree, n) < 1.3 * tip(first, n)}
+        plans.append(BasePlan(cp, job["paper"], job["trim"], keep, job.get("one_colour", False)))
+    return plans
+
+
 def find_plans(job, progress=None):
     """Everything between pressing the button and seeing options.  Also used by the tests."""
     paper = (1.0, job["paper"][1] / job["paper"][0])
@@ -415,8 +484,8 @@ def find_plans(job, progress=None):
             up = [[(x, -y) for x, y in o] for o in job["outlines"]]
             nodes, edges = shapes.skeleton(up, job["detail"])
             names = {}
-        tree = engine.build_tree(nodes, edges, names)
-        plans = [BasePlan(cp, job["paper"], job["trim"]) for cp in engine.design(tree, paper, 14, progress)]
+        flip = job["figure"].flip if job["mode"] == "stick" else ()
+        plans = tree_plans(nodes, edges, names, job, paper, flip, progress)
     except engine.FigureError as e:
         problem = e
     if job["mode"] == "shape":
@@ -539,10 +608,26 @@ class Window(QMainWindow):
             c.addWidget(b)
         self.custom.hide()
         s.addWidget(self.custom)
+        colours = QHBoxLayout()
+        self.front_btn = button("Front", lambda: self.pick_colour("front"), tip="Colour of the front of your paper")
+        self.back_btn = button("Back", lambda: self.pick_colour("back"), tip="Colour of the back of your paper")
+        colours.addWidget(self.front_btn)
+        colours.addWidget(self.back_btn)
+        s.addLayout(colours)
+        self.one_colour = QCheckBox("Same colour on both sides")
+        self.one_colour.toggled.connect(self._colours)
+        s.addWidget(self.one_colour)
+        self.back_colour = QColor(draw.PAPER["back"])
         self.trim = QCheckBox("I don't mind cutting off extra paper")
         self.trim.setToolTip("Otherwise the extra paper is folded behind, which is thicker but needs no scissors.")
         s.addWidget(self.trim)
         s.addSpacing(10)
+        s.addWidget(label("Symmetry", "h2"))
+        self.symmetric = QCheckBox("Match left and right limbs")
+        self.symmetric.setChecked(True)
+        self.symmetric.setToolTip("Finds the body's axis and makes each pair of limbs equal, which halves the work.")
+        self.symmetric.toggled.connect(self._drawing_changed)
+        s.addWidget(self.symmetric)
         self.status = label("", "soft")
         s.addWidget(self.status)
         s.addStretch()
@@ -560,8 +645,26 @@ class Window(QMainWindow):
         row.addWidget(side)
         self.mode_group.button(0).setChecked(True)
         self.tool_group.button(0).setChecked(True)
+        self._colours()
         self.set_mode("stick")
         return page
+
+    def pick_colour(self, side):
+        c = QColorDialog.getColor(draw.PAPER[side], self, f"{side.capitalize()} of the paper")
+        if c.isValid():
+            draw.PAPER[side] = c
+            if side == "back":
+                self.back_colour = c
+            self._colours()
+
+    def _colours(self, *_):
+        same = self.one_colour.isChecked()
+        draw.PAPER["back"] = draw.PAPER["front"] if same else self.back_colour
+        self.back_btn.setEnabled(not same)
+        for b, side in ((self.front_btn, "front"), (self.back_btn, "back")):
+            c = draw.PAPER[side]
+            b.setStyleSheet(f"background: {c.name()}; color: {'#1E2740' if c.lightness() > 125 else 'white'};")
+        self.canvas.update()
 
     def set_mode(self, m):
         self.canvas.mode = m
@@ -591,33 +694,59 @@ class Window(QMainWindow):
 
     def _drawing_changed(self, *_):
         c = self.canvas
-        c.skeleton = None
+        c.skeleton = c.symmetry = None
         text, name = "", "soft"
-        if c.empty():
-            text = "Nothing drawn yet."
-        elif c.mode == "stick":
-            try:
-                n = len(engine.build_tree(*c.figure.tree_input()).leaves)
-                text = (f"{n} limb ends. " + ("Comfortable to fold." if n <= 6 else "A challenge: many layers of paper."
-                        if n <= 10 else "Very hard: use large, thin paper."))
-                if any(not c.figure.names.get(k) for k in c.figure.tips()):
-                    text += "\n\nTip: double-click the end of a limb to name it. The tutorial will use the names."
-            except engine.FigureError as e:
-                text, name = str(e), "error"
-        else:
-            try:
-                N, E = shapes.skeleton(c.outlines, self.detail.value() / 100)
-                c.skeleton = (N, E)
-                n = len(engine.build_tree(N, E).leaves)
-                text = f"The dark lines are the limbs I found: {n} ends."
-            except engine.FigureError:
-                text = "This shape has no separate limbs, so it will use the outline fold."
+        try:
+            if c.empty():
+                text = "Nothing drawn yet."
+            else:
+                if c.mode == "stick":
+                    nodes, edges, names = c.figure.tree_input()
+                else:
+                    c.skeleton = nodes, edges = shapes.skeleton(c.outlines, self.detail.value() / 100)
+                    names = {}
+                tree = engine.build_tree(nodes, edges, names)
+                n = len(tree.leaves)
+                text = f"{n} limb ends, all kept in the fold. " + (
+                    "Comfortable to fold." if n <= 6 else "A challenge." if n <= 10 else
+                    "Expert level: use a large sheet. You will also get a simpler option.")
+                sym = symmetry.find(tree) if self.symmetric.isChecked() else None
+                if sym:
+                    axis = [k for k in tree.leaves if sym.twin[k] == k]
+                    pairs = (n - len(axis)) // 2
+                    text += f"\n\nThe gold band is the axis of symmetry. {pairs} pair{'s' * (pairs != 1)} of tips match across it."
+                    if sym.cost > .01:
+                        text += " Pairs you drew unequal will be made the same length."
+                    if c.mode == "stick":
+                        self._show_symmetry(tree, sym)
+                elif self.symmetric.isChecked():
+                    text += "\n\nNo left and right pairs found, so the fold won't be symmetric."
+                if c.mode == "stick":
+                    text += "\n\nDouble-click a tip to name it or give it the back colour."
+        except engine.FigureError as e:
+            text, name = str(e), "error"
+            if c.mode == "shape":
+                text, name = "This shape has no separate limbs, so it will use the outline fold.", "soft"
         self.status.setText(text)
         self.status.setObjectName(name)
         self.status.style().unpolish(self.status)
         self.status.style().polish(self.status)
         c.update()
         self._refresh()
+
+    def _show_symmetry(self, tree, sym):
+        """Give the canvas the axis limbs and matching numbers for each pair of tips."""
+        lines = []
+        for a, b in zip(sym.spine, sym.spine[1:]):
+            P = tree.limbs[tree.limb_between(a, b)].points
+            lines += [((p[0], -p[1]), (q[0], -q[1])) for p, q in zip(P, P[1:])]
+        marks, k = {}, 0
+        for n in tree.leaves:
+            m = sym.twin[n]
+            if m != n and n not in marks:
+                k += 1
+                marks[n] = marks[m] = str(k)
+        self.canvas.symmetry = lines, marks
 
     def _refresh(self):
         if not hasattr(self, "find"):
@@ -636,7 +765,8 @@ class Window(QMainWindow):
     def compute(self):
         c = self.canvas
         job = dict(mode=c.mode, figure=copy.deepcopy(c.figure), outlines=copy.deepcopy(c.outlines), paper=self.paper_size(),
-                   trim=self.trim.isChecked(), detail=self.detail.value() / 100)
+                   trim=self.trim.isChecked(), detail=self.detail.value() / 100,
+                   symmetric=self.symmetric.isChecked(), one_colour=self.one_colour.isChecked())
         self.busy.setValue(0)
         self.busy.show()
         self.worker = Worker(job, self)
@@ -697,7 +827,7 @@ class Window(QMainWindow):
         right = QVBoxLayout()
         bar = QHBoxLayout()
         self.view_group = QButtonGroup(self)
-        for k, t in enumerate(("Crease pattern", "Folded base", "Finished pose")):
+        for k, t in enumerate(("Finished figure", "Crease pattern", "Folded base")):
             b = button(t, lambda _=0, k=k: self.preview(k), check=True)
             self.view_group.addButton(b, k)
             bar.addWidget(b)
@@ -717,9 +847,9 @@ class Window(QMainWindow):
     def pick(self, k):
         self.plan = self.plans[k]
         base = isinstance(self.plan, BasePlan)
-        for i in (0, 1):
+        for i in (1, 2):
             self.view_group.button(i).setVisible(base)
-        self.preview(2)
+        self.preview(0)
         self.steps.clear()
         for i, s in enumerate(self.plan.steps):
             self.steps.addItem(QListWidgetItem(f"{i + 1}.  {s.title}"))
@@ -735,14 +865,16 @@ class Window(QMainWindow):
             self.big.show_step(plan, plan.steps[-1])
             self.caption.setText("The front of the sheet when every edge is folded behind.")
             return
-        kind = ("pattern", "base", "pose")[k]
-        s = next(s for s in reversed(plan.steps) if s.kind == kind and (k or s.data.get("labels") == "none"))
-        if k == 0:
+        if k == 1:
             s = plan.steps[0]
+        else:
+            s = next(s for s in reversed(plan.steps) if s.kind == ("pose", "", "base")[k])
         self.big.show_step(plan, s)
-        self.caption.setText(("Red dash-dot lines are mountain folds, blue dashed lines are valley folds. Grey paper is not used.",
-                              "The paper stands along your figure, one flap for each limb. Drag to turn it.",
-                              "Roughly how it looks once the flaps are thinned and bent into place.")[k])
+        size = f" The smallest tip is {plan.smallest:.1f} cm; a sheet of about {plan.advice} cm is more comfortable." if plan.advice else ""
+        self.caption.setText(("How it looks once the flaps are thinned and posed. Drag to turn it." + size,
+                              "Red dash-dot lines are mountain folds, blue dashed lines are valley folds. "
+                              + ("The wide grey line is the axis of symmetry." if plan.axis else "Grey paper is not used."),
+                              "The halfway stage, before thinning: a wide flap for every limb. It is not meant to look like the figure yet.")[k])
 
     # -- page 3
     def _fold_page(self):
@@ -802,7 +934,7 @@ class Window(QMainWindow):
         self.index = k
         s = self.plan.steps[k]
         self.step_title.setText(s.title)
-        turn = "\n\nDrag the picture to look around it." if s.kind in ("collapse", "base") else ""
+        turn = "\n\nDrag the picture to look around it." if s.kind in ("collapse", "base", "pose") else ""
         self.step_text.setText(s.text + turn)
         self.text_scroll.verticalScrollBar().setValue(0)
         self.back.setEnabled(k > 0)
@@ -891,7 +1023,7 @@ def self_test(app, w, folder):
     """Used by the build: run an example end to end and save what the window shows."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    w.canvas.figure = copy.deepcopy(FIGURES["Person"])
+    w.canvas.figure = copy.deepcopy(FIGURES["T. rex"])
     w._drawing_changed()
     app.processEvents()
     w.grab().save(str(folder / "draw.png"))

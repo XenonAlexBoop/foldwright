@@ -14,8 +14,8 @@ SOFT = QColor("#7A849A")
 LINE = QColor("#C9D0DB")
 GROUND = QColor("#EDF0F4")
 WHITE = QColor("#FFFFFF")
-COLOUR = QColor("#EFBE4B")      # coloured side of the paper
-BACK = QColor("#FBFAF6")
+COLOUR = QColor("#EFBE4B")      # the app's accent
+PAPER = {"front": QColor("#EFBE4B"), "back": QColor("#FBFAF6")}     # what the person folds with
 MOUNTAIN = QColor("#C8321F")
 VALLEY = QColor("#1F62B5")
 
@@ -36,6 +36,15 @@ def font(p, px, bold=False):
     f.setPixelSize(max(1, int(round(px))))
     f.setBold(bold)
     p.setFont(f)
+
+
+def _edge(c):
+    """Outline that shows on both dark and light paper."""
+    return c.lighter(190) if c.lightness() < 70 else QColor(INK)
+
+
+def tint(c, k=0.78):
+    return QColor(*(int(v + (255 - v) * k) for v in (c.red(), c.green(), c.blue())))
 
 
 class Frame:
@@ -73,10 +82,16 @@ def pattern(p, rect, plan, data, u=1.0, thumb=False):
     p.setPen(pen(LINE if not thumb else SOFT, 1.0 * u))
     p.setBrush(QColor("#DCE1E8"))
     p.drawPolygon(fr.poly([(0, 0), (W, 0), (W, H), (0, H)]))
-    p.setBrush(QColor("#FFF6DD"))
+    p.setBrush(tint(PAPER["front"]))
     p.setPen(pen(INK, (1.0 if thumb else 1.8) * u))
     p.drawPolygon(fr.poly(cp.corners))
     show, now = data.get("show", set()), data.get("now", set())
+    if plan.axis is not None and not thumb:
+        a, b = plan.axis
+        c = QColor(INK)
+        c.setAlphaF(.28)
+        p.setPen(pen(c, 7 * u))
+        p.drawLine(fr(a), fr(b))
     for k, c in enumerate(cp.creases):
         if k not in show and k not in now:
             continue
@@ -152,7 +167,7 @@ def layers(p, rect, plan, data, u=1.0, thumb=False):
         fr = Frame(r, (-.03, -.03 * H), (W * 1.03, H * 1.03), 10 * u)
         for poly, up in reversed(stack):
             p.setPen(pen(INK, 1.3 * u))
-            p.setBrush(COLOUR if up else BACK)
+            p.setBrush(PAPER["front" if up else "back"])
             p.drawPolygon(fr.poly(poly))
         if first and data["a"] is not None:
             a, b = np.asarray(data["a"]), np.asarray(data["b"])
@@ -213,7 +228,7 @@ def solid(p, rect, plan, t, spin=(-0.5, 0.95), u=1.0, labels=True):
         if L < 1e-10:
             continue
         n = n / L
-        base = COLOUR if n[2] > 0 else BACK
+        base = PAPER["front" if n[2] > 0 else "back"]
         s = 0.72 + 0.28 * abs(float(n @ light))
         col = QColor(int(base.red() * s), int(base.green() * s), int(base.blue() * s))
         poly = QPolygonF([fr(q) for q in V])
@@ -236,73 +251,65 @@ def solid(p, rect, plan, t, spin=(-0.5, 0.95), u=1.0, labels=True):
             _chip(p, QPointF(q.x() + d[0] * 18 * u, q.y() - d[1] * 18 * u), plan.label[v], u, INK, WHITE)
 
 
-def _ribbon(P, widths):
-    """Closed outline of a strip of varying half-width along a polyline."""
-    P = np.asarray(P, float)
-    d = np.diff(P, axis=0)
-    d = d / (np.linalg.norm(d, axis=1)[:, None] + 1e-12)
-    n = np.c_[-d[:, 1], d[:, 0]]
-    m = np.vstack([n[:1], (n[:-1] + n[1:]), n[-1:]])
-    m = m / (np.linalg.norm(m, axis=1)[:, None] + 1e-12)
-    return np.vstack([P + m * widths[:, None], (P - m * widths[:, None])[::-1]])
+FINISH_SPIN = (-0.32, 0.16)
 
 
-def pose(p, rect, plan, data, u=1.0, thumb=False):
-    """Approximate finished figure: every limb as a folded flap laid along the drawing."""
-    t, cp = plan.tree, plan.cp
-    bend = data.get("bend", True)
-    halves = plan.halves
-    strips = []
-    for k, e in enumerate(t.limbs):
-        pts = e.points if bend else np.array([t.embed[e.u], t.embed[e.v]])
-        s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))]
-        L = s[-1]
-        prof = cp.limb_width(k)
-        tt = np.unique(np.r_[np.linspace(0, 1, 24), s / L])
-        xy = np.c_[np.interp(tt * L, s, pts[:, 0]), np.interp(tt * L, s, pts[:, 1])]
-        z = np.interp(tt, [a for a, _ in prof], [b for _, b in prof]) / cp.scale
-        h = halves[k]
-        cap = L * (.3 if h else 1)
-        w = np.minimum(z / 2 ** h, cap) / 2 if data.get("narrow", True) else z / 2
-        leaf = len(t.adj[e.u]) == 1 or len(t.adj[e.v]) == 1
-        strips.append((leaf, _ribbon(xy, np.maximum(w, L * .012)), xy))
-    allp = np.vstack([s[1] for s in strips])
-    fr = Frame(rect, allp.min(0), allp.max(0), (10 if thumb else 74) * u)
-    for leaf, R, xy in sorted(strips, key=lambda s: s[0]):
-        p.setPen(pen(INK, (1.0 if thumb else 1.4) * u))
-        p.setBrush(COLOUR if leaf else COLOUR.darker(108))
-        path = QPainterPath()
-        path.setFillRule(Qt.WindingFill)
-        path.addPolygon(fr.poly(R))
-        path.closeSubpath()
-        p.drawPath(path)
-        if not thumb:
-            c = QColor(INK)
-            c.setAlphaF(.3)
-            p.setPen(pen(c, 1 * u))
-            p.drawPolyline(fr.poly(xy))
-    if thumb:
+def finished(p, rect, plan, spin=FINISH_SPIN, u=1.0, thumb=False, labels=True):
+    """The posed figure in the chosen paper colours."""
+    m = plan.model
+    yaw, pitch = spin
+    Ry = np.array([[math.cos(yaw), 0, -math.sin(yaw)], [0, 1, 0], [math.sin(yaw), 0, math.cos(yaw)]])
+    Rx = np.array([[1, 0, 0], [0, math.cos(pitch), -math.sin(pitch)], [0, math.sin(pitch), math.cos(pitch)]])
+    R = Rx @ Ry
+    F = [((f - m.centre) @ R.T, k, R @ n) for f, k, n in m.facets]
+    allp = np.vstack([f[0] for f in F])[:, :2]
+    fr = Frame(rect, allp.min(0), allp.max(0), (8 if thumb else 46) * u)
+    light = np.array([-.4, .75, .55])
+    light = light / np.linalg.norm(light)
+    white = {plan.tree.limb_between(n, plan.tree.adj[n][0][0]) for n in plan.tree.leaves if n in plan.flip}
+    for V, k, n in sorted(F, key=lambda f: f[0][:, 2].mean()):
+        out = n[2] > 0
+        base = PAPER["front" if out != (k in white) else "back"]
+        shade = 0.7 + 0.3 * abs(float(n @ light)) if out else 0.62
+        col = QColor(int(base.red() * shade), int(base.green() * shade), int(base.blue() * shade))
+        p.setPen(pen(col, .8 * u))
+        p.setBrush(col)
+        p.drawPolygon(fr.poly(V))
+        p.setPen(pen(_edge(base), (.8 if thumb else 1.3) * u))
+        p.drawLine(fr(V[0]), fr(V[1]))
+        p.drawLine(fr(V[2]), fr(V[3]))
+    if thumb or not labels:
         return
-    for n in t.leaves:
-        e = next(x for x in t.limbs if n in (x.u, x.v))
-        pts = e.points if bend else np.array([t.embed[e.u], t.embed[e.v]])
-        a, b = (pts[0], pts[1]) if e.u == n else (pts[-1], pts[-2])
-        d = (a - b) / (np.linalg.norm(a - b) + 1e-9)
-        q = fr(a)
-        _chip(p, QPointF(q.x() + d[0] * 20 * u, q.y() - d[1] * 20 * u), t.name(n) or plan.letter[n], u, INK, WHITE)
+    placed = []
+    for n in plan.tree.leaves:
+        at = R @ (m.tips[n] - m.centre)
+        near = next(iter(plan.tree.adj[n]))[1]
+        path = m.paths[near]
+        q = R @ (np.array([*path[-2], m.tips[n][2]]) - m.centre)
+        d = at[:2] - q[:2]
+        d = d / (np.linalg.norm(d) + 1e-9)
+        c = fr(at)
+        text = plan.tree.name(n) or plan.letter[n]
+        for far in (17, 30, 43, 56):                    # step outwards until the label has room
+            spot = QPointF(c.x() + d[0] * far * u, c.y() - d[1] * far * u)
+            if all(abs(spot.x() - o.x()) > 23 * u or abs(spot.y() - o.y()) > 20 * u for o in placed):
+                break
+        placed.append(spot)
+        _chip(p, spot, text, u, INK, WHITE)
 
 
-def step(p, rect, plan, s, u=1.0, t=None, spin=(-0.5, 0.95)):
+def step(p, rect, plan, s, u=1.0, t=None, spin=None):
+    turn = spin or (-0.5, 0.95)
     if s.kind == "pattern":
         pattern(p, rect, plan, s.data, u)
     elif s.kind == "layers":
         layers(p, rect, plan, s.data, u)
     elif s.kind == "collapse":
-        solid(p, rect, plan, s.data["to"] if t is None else t, spin, u)
+        solid(p, rect, plan, s.data["to"] if t is None else t, turn, u)
     elif s.kind == "base":
-        solid(p, rect, plan, 1.0 if t is None else t, spin, u)
+        solid(p, rect, plan, 1.0 if t is None else t, turn, u)
     elif s.kind == "pose":
-        pose(p, rect, plan, s.data, u)
+        finished(p, rect, plan, spin or FINISH_SPIN, u)
 
 
 # ------------------------------------------------------------------ files

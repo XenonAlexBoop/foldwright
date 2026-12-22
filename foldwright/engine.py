@@ -23,7 +23,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy.optimize import brentq, minimize
+from scipy.optimize import brentq, least_squares, minimize
 
 
 class FigureError(ValueError):
@@ -37,7 +37,7 @@ class Limb:
     u: int
     v: int
     points: np.ndarray          # drawn polyline from u to v
-    length: float = 0.0
+    length: float | None = None # defaults to the drawn length
 
 
 @dataclass
@@ -45,6 +45,10 @@ class Tree:
     pos: dict                   # node -> drawn (x, y), y up
     limbs: list
     names: dict = field(default_factory=dict)
+    order: dict | None = None   # node -> neighbours counter-clockwise; None = as drawn
+
+    symmetry = None
+    dropped = ()
 
     def __post_init__(self):
         self._finish()
@@ -52,7 +56,8 @@ class Tree:
     def _finish(self):
         self.adj = defaultdict(list)
         for k, e in enumerate(self.limbs):
-            e.length = float(np.linalg.norm(np.diff(e.points, axis=0), axis=1).sum())
+            if e.length is None:
+                e.length = float(np.linalg.norm(np.diff(e.points, axis=0), axis=1).sum())
             self.adj[e.u].append((e.v, k))
             self.adj[e.v].append((e.u, k))
         self.total = sum(e.length for e in self.limbs)
@@ -63,24 +68,30 @@ class Tree:
             return
         root = max(branch, key=lambda n: len(self.adj[n]))
         self.embed[root] = np.zeros(2)
-        self._walk(root, None)
+        self._walk(root, None, 0.0)
         self._distances()
 
     def _angle(self, a, b):
         d = np.subtract(self.pos[b], self.pos[a])
         return math.atan2(d[1], d[0])
 
-    def _walk(self, n, parent):
+    def _walk(self, n, parent, back):
         """Visit tips counter-clockwise; also lay the tree out with straight limbs."""
         if len(self.adj[n]) == 1:
             self.leaves.append(n)
-        base = self._angle(n, parent) if parent is not None else 0.0
-        kids = [(v, k) for v, k in self.adj[n] if v != parent]
-        kids.sort(key=lambda c: (self._angle(n, c[0]) - base) % (2 * math.pi))
-        for v, k in kids:
-            a = self._angle(n, v)
+        if self.order:                                  # an even fan keeps the given order
+            ring = self.order[n]
+            i = ring.index(parent) if parent is not None else -1
+            names = [ring[(i + 1 + q) % len(ring)] for q in range(len(ring) - (parent is not None))]
+            gap = 2 * math.pi / len(ring)
+            kids = [(v, self.limb_between(n, v), back + gap * (q + (parent is not None))) for q, v in enumerate(names)]
+        else:
+            base = self._angle(n, parent) if parent is not None else 0.0
+            kids = sorted(((v, k, self._angle(n, v)) for v, k in self.adj[n] if v != parent),
+                          key=lambda c: (c[2] - base) % (2 * math.pi))
+        for v, k, a in kids:
             self.embed[v] = self.embed[n] + self.limbs[k].length * np.array([math.cos(a), math.sin(a)])
-            self._walk(v, n)
+            self._walk(v, n, a + math.pi)
 
     def _distances(self):
         n = len(self.leaves)
@@ -105,20 +116,29 @@ class Tree:
         return self.names.get(n) or ""
 
     def copy(self):
-        return Tree(dict(self.pos), [Limb(e.u, e.v, e.points.copy()) for e in self.limbs], dict(self.names))
+        t = Tree(dict(self.pos), [Limb(e.u, e.v, e.points.copy(), e.length) for e in self.limbs], dict(self.names),
+                 self.order)
+        t.symmetry, t.dropped = self.symmetry, self.dropped
+        return t
 
     def stretched(self, factors):
         """Copy with limb k lengthened by factors[k] (its drawn direction is unchanged)."""
         t = self.copy()
         for e, f in zip(t.limbs, factors):
-            e.points = e.points[0] + (e.points - e.points[0]) * f
-        # pos only supplies directions, so it stays as drawn
+            e.length *= f
         t._finish()
         return t
 
 
-def build_tree(nodes, edges, names=None, min_part=0.04):
-    """nodes: {id: (x, y, r)} (y up, r = radius of a drawn head), edges: [(a, b)]."""
+MAX_TIPS = 24
+
+
+def build_tree(nodes, edges, names=None, min_part=0.006, bundle=0.0):
+    """nodes: {id: (x, y, r)} (y up, r = radius of a drawn head), edges: [(a, b)].
+
+    bundle: where a limb ends in several tips all shorter than this share of the figure
+    (fingers, toes), keep only the longest one.
+    """
     names = dict(names or {})
     adj = defaultdict(set)
     for a, b in edges:
@@ -154,10 +174,16 @@ def build_tree(nodes, edges, names=None, min_part=0.04):
     for e in limbs:
         pos[e.u], pos[e.v] = e.points[0], e.points[-1]
     tree = Tree(pos, limbs, names)
-    # Details far smaller than the figure only make unfoldable slivers: absorb them.
+    drawn = set(tree.leaves)
+    # By default only stray specks go; the simpler option passes a larger min_part.
     while True:
         cut = min_part * tree.total
         small = sorted((e.length, k) for k, e in enumerate(tree.limbs) if e.length < cut)
+        for n in tree.adj if bundle else ():
+            tips = sorted((tree.limbs[k].length, k) for v, k in tree.adj[n] if len(tree.adj[v]) == 1)
+            if len(tips) > 1 and len(tips) == len(tree.adj[n]) - 1 and tips[-1][0] < bundle * tree.total:
+                small = tips[:-1]
+                break
         if not small or len(tree.limbs) <= 1:
             break
         e = tree.limbs[small[0][1]]
@@ -170,6 +196,7 @@ def build_tree(nodes, edges, names=None, min_part=0.04):
                 for end, n in ((0, x.u), (-1, x.v)):
                     if n in (e.u, e.v):
                         x.points[end] = mid
+                        x.length = None
                 x.u = e.u if x.u == e.v else x.u
                 x.v = e.u if x.v == e.v else x.v
             tree.pos[e.u] = mid
@@ -192,9 +219,10 @@ def build_tree(nodes, edges, names=None, min_part=0.04):
         tree = Tree({n: p for n, p in tree.pos.items() if n in used}, rest, names)
     if len(tree.leaves) < 3:
         raise FigureError("The figure needs at least three ends (for example a head and two legs).")
-    if len(tree.leaves) > 16:
-        raise FigureError(f"That figure has {len(tree.leaves)} ends. Sixteen is the limit; "
+    if len(tree.leaves) > MAX_TIPS:
+        raise FigureError(f"That figure has {len(tree.leaves)} ends. The limit is {MAX_TIPS}; "
                           "beyond that the paper gets too thick to fold.")
+    tree.dropped = sorted(drawn - set(tree.leaves))
     return tree
 
 
@@ -206,6 +234,7 @@ class Packing:
     scale: float                # paper units per drawing unit
     kind: str
     tree: Tree
+    partner: list | None = None # mirror tip of each tip
 
 
 def _cyclic_polygon(sides):
@@ -230,6 +259,45 @@ def _cyclic_polygon(sides):
     return np.c_[np.cos(t), np.sin(t)] * R
 
 
+def _relaxed_polygon(D, rng, partner=None):
+    """A convex polygon with the right sides whose other corners keep their distance.
+
+    Works on the turn at each corner, so it stays convex by construction and copes with many
+    tiny limbs.  Returns corner positions for scale 1, or None.
+    """
+    n = len(D)
+    side = np.array([D[i, (i + 1) % n] for i in range(n)])
+    pi, pj = np.triu_indices(n, 2)
+    keep = (pi - pj) % n != 1
+    pi, pj = pi[keep], pj[keep]
+    size = side.sum() / 4
+    need = D[pi, pj]
+    share = np.eye(n)
+    if partner:
+        share = (share + share[partner]) / 2
+
+    def shape(q):
+        q = share @ q
+        w = np.exp(q - q.max())
+        turn = 2 * math.pi * w / w.sum()                # turn at corner i, before side i
+        a = np.cumsum(turn)
+        step = np.c_[np.cos(a), np.sin(a)] * side[:, None]
+        P = np.vstack([[0, 0], np.cumsum(step, axis=0)])
+        return P[:-1], P[-1]
+
+    def miss(q):
+        P, gap = shape(q)
+        d = np.sqrt(((P[pi] - P[pj]) ** 2).sum(1))
+        return np.r_[gap * 4, np.maximum(0, need * 1.002 - d), 0.002 * size * (share @ q - (share @ q).mean())] / size
+
+    # equal turning per length is a circle; longer sides either side of a corner turn it more
+    start = np.log((side + np.roll(side, 1)) / side.sum() + 0.02) + rng.normal(0, 0.35, n)
+    res = least_squares(miss, start, max_nfev=60)
+    P, gap = shape(res.x)
+    P = P - np.linspace(0, 1, n, endpoint=False)[:, None] * gap
+    return P - P.mean(0)
+
+
 def _solve(D, paper, x0, mirror=None):
     n = len(D)
     W, H = paper
@@ -243,13 +311,14 @@ def _solve(D, paper, x0, mirror=None):
     def dist(x, a, b):
         P = x[:-1].reshape(n, 2)
         d = P[a] - P[b]
-        val = (d ** 2).sum(1) - (x[-1] * D[a, b]) ** 2
+        L = np.sqrt((d ** 2).sum(1)) + 1e-12
+        val = L - x[-1] * D[a, b]                       # plain distances keep tiny limbs well scaled
         J_ = np.zeros((len(a), 2 * n + 1))
         r = np.arange(len(a))
         for c in (0, 1):
-            J_[r, 2 * a + c] = 2 * d[:, c]
-            J_[r, 2 * b + c] = -2 * d[:, c]
-        J_[:, -1] = -2 * x[-1] * D[a, b] ** 2
+            J_[r, 2 * a + c] = d[:, c] / L
+            J_[r, 2 * b + c] = -d[:, c] / L
+        J_[:, -1] = -D[a, b]
         return val, J_
 
     def convex(x):
@@ -395,9 +464,12 @@ def pack(tree, paper=(1.0, 1.0), starts=10, seed=1, progress=None):
     for k, (kind, t, mir) in enumerate(jobs):
         if progress:
             progress(k / len(jobs))
-        D = t.D
+        unit = t.D.max()                                # solve in units of the figure, not of the canvas
+        D = t.D / unit
         n = len(D)
-        base = _cyclic_polygon([D[i, (i + 1) % n] for i in range(n)])
+        relaxed = n > 6 or k % 2
+        base = (_relaxed_polygon(D, rng, mir[0] if mir else None) if relaxed
+                else _cyclic_polygon([D[i, (i + 1) % n] for i in range(n)]))
         base = base - base.mean(0)
         if mir:                                         # line the symmetry axis up with the paper's
             c = (mir[0][0]) % n
@@ -412,14 +484,14 @@ def pack(tree, paper=(1.0, 1.0), starts=10, seed=1, progress=None):
             th = rng.uniform(0, 2 * math.pi)
         R = np.array([[math.cos(th), -math.sin(th)], [math.sin(th), math.cos(th)]])
         P = base @ R.T
-        if not mir or k % 4 > 1:                        # vary elongation between starts
+        if not relaxed and (not mir or k % 4 > 1):                        # vary elongation between starts
             q = rng.uniform(0.55, 1.0)
             P = P * ([q, 1] if mir and mir[1] == "book" or rng.random() < .5 else [1, 1])
         size = P.max(0) - P.min(0)
-        m = 0.85 * min(W / size[0], H / size[1])
-        x0 = np.r_[((P - (P.max(0) + P.min(0)) / 2) * m + [W / 2, H / 2]).ravel(), m * 0.9]
+        m = (1 if relaxed else 0.85) * min(W / size[0], H / size[1])
+        x0 = np.r_[((P - (P.max(0) + P.min(0)) / 2) * m + [W / 2, H / 2]).ravel(), m * (1 if relaxed else 0.9)]
         if not mir:
-            x0[:-1] += rng.normal(0, 0.03 * (k % 3) / 2 * min(W, H), 2 * n)
+            x0[:-1] += rng.normal(0, 0 if relaxed else 0.03 * (k % 3) / 2 * min(W, H), 2 * n)
         if mir or abs(W - H) < 1e-9:
             got = _solve(D, paper, x0, mir)
         else:                                           # settle on a square first, then fill the sheet
@@ -431,7 +503,7 @@ def pack(tree, paper=(1.0, 1.0), starts=10, seed=1, progress=None):
                 more = _solve(D, paper, np.r_[got[0].ravel(), got[1]])
                 got = more if more and more[1] > got[1] else got
         if got:
-            out.append(Packing(got[0], got[1], kind, t))
+            out.append(Packing(got[0], got[1] / unit, kind, t, mir[0] if mir else None))
     return out
 
 
@@ -444,6 +516,7 @@ class CreasePattern:
         self.tree = packing.tree
         self.scale = packing.scale
         self.kind = packing.kind
+        self.partner = packing.partner
         self.corners = packing.points
         self.flat, self.fold, self.where = [], [], []
         self.faces, self.tags = [], {}

@@ -4,7 +4,7 @@ Draw a stick figure or a shape. Foldwright works out how to fold a sheet of pape
 
 [![Download for Windows](docs/download-button.svg)](https://github.com/XenonAlexBoop/foldwright/releases/latest/download/Foldwright.exe)
 
-**[Website](https://xenonalexboop.github.io/foldwright/)** · [Mac and Linux](#mac-linux-or-from-source) · [Example tutorial (PDF)](docs/example-tutorial.pdf) · [All versions](https://github.com/XenonAlexBoop/foldwright/releases)
+**[Start it](#start-it)** · **[Use it](#use-it)** · **[How it works](#the-idea-behind-it)** · **[Limits](#limits)** · **[Example tutorial (PDF)](docs/example-tutorial.pdf)** · **[All versions](https://github.com/XenonAlexBoop/foldwright/releases)**
 
 ![The options page](docs/img/step-choose.png)
 
@@ -14,7 +14,9 @@ Draw a stick figure or a shape. Foldwright works out how to fold a sheet of pape
 
 ## Start it
 
-**Windows:** download `Foldwright.exe` with the button above and double-click it. Windows may warn you because the app has no paid signature. If you trust the source, choose *More info*, then *Run anyway*.
+### Windows
+
+Download `Foldwright.exe` with the button above and double-click it (about 80 MB, nothing to install). Windows may warn you because the app has no paid signature. If you trust the source, choose *More info*, then *Run anyway*.
 
 ### Mac, Linux, or from source
 
@@ -26,6 +28,10 @@ You need [Python 3.10 or newer](https://www.python.org/downloads/). [Download th
 The first start downloads what it needs. After that it works offline.
 
 ## Use it
+
+| Draw | Choose | Fold |
+|---|---|---|
+| ![Draw screen](docs/img/step-draw.png) | ![Choose screen](docs/img/step-choose.png) | ![Fold screen](docs/img/step-fold.png) |
 
 1. **Draw.** Each stroke is a limb. A circle is a head. Double-click the end of a limb to name it. Or switch to *Shape* and draw an outline.
 2. **Choose.** Compare the options: crease pattern, folded base, finished pose.

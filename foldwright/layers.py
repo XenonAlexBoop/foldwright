@@ -72,8 +72,9 @@ class Stack:
             x = min(xs)
             # the right-angled corner says which two quarters the triangle covers
             corner = next(q for q in p if sum(r[0] == q[0] for r in p) == 2 and sum(r[1] == q[1] for r in p) == 2)
-            tile[x, "l" if corner[0] == x else "r"].add(F[k])
-            tile[x, "t" if corner[1] else "b"].add(F[k])
+            z = min(zs)
+            tile[x, z, "l" if corner[0] == x else "r"].add(F[k])
+            tile[x, z, "t" if corner[1] > z else "b"].add(F[k])
         self.var = np.zeros((n, n), int)
         count = 0
         for fs in tile.values():
@@ -107,9 +108,9 @@ class Stack:
         for seg in spots:
             (ax, ay), (bx, by) = seg
             if ay != by and ax != bx:                   # facets split the other way cross a diagonal
-                x = min(ax, bx)
+                x, z = min(ax, bx), min(ay, by)
                 rising = (ax < bx) == (ay < by)
-                fl, fr, fb, ft = (tile.get((x, q), set()) for q in "lrbt")
+                fl, fr, fb, ft = (tile.get((x, z, q), set()) for q in "lrbt")
                 whole = (fl & fb) | (fr & ft) if rising else (fl & ft) | (fr & fb)
                 across[seg] |= whole
         for seg, cs in spots.items():
@@ -197,7 +198,7 @@ class Stack:
         for e, v in m.items():
             if self.g.edges[e][1] == "pleat":
                 a, b = e
-                lines[(0, a[1]) if a[1] == b[1] else (1, a[0])].append(v if self.g.z[a] else -v)
+                lines[(0, a[1]) if a[1] == b[1] else (1, a[0])].append(v if self.g.top[e] else -v)
         for _, vs in sorted(lines.items(), key=lambda q: -len(q[1])):
             attempt(vs)
         value = np.zeros(int(self.var.max()) + 1, bool)

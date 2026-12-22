@@ -39,12 +39,11 @@ def foldable(g, use_directions=True):
     # quarter tiles covered by each facet
     tile = defaultdict(set)
     for k, p in enumerate(P):
-        cx, cy = np.mean(p, 0)
-        x = int(np.floor(min(q[0] for q in p)))
-        for name, c in (("l", (x + 1/6, .5)), ("r", (x + 5/6, .5)), ("b", (x + .5, 1/6)), ("t", (x + .5, 5/6))):
+        x, y = min(q[0] for q in p), min(q[1] for q in p)
+        for name, c in (("l", (x + 1/6, y + .5)), ("r", (x + 5/6, y + .5)), ("b", (x + .5, y + 1/6)), ("t", (x + .5, y + 5/6))):
             s = [(b[0]-a[0])*(c[1]-a[1]) - (b[1]-a[1])*(c[0]-a[0]) for a, b in zip(p, p[1:] + p[:1])]
             if all(v > 0 for v in s) or all(v < 0 for v in s):
-                tile[x, name].add(F[k])
+                tile[x, y, name].add(F[k])
     var, S = {}, Cadical153()
     def above(a, b):
         if a < b:
@@ -84,8 +83,8 @@ def foldable(g, use_directions=True):
         for seg in spots:
             (ax, ay), (bx, by) = seg
             if ay != by and ax != bx:
-                xs = [q[0] for q in p]
-                if min(xs) == min(ax, bx) and max(xs) == max(ax, bx):
+                xs, ys = [q[0] for q in p], [q[1] for q in p]
+                if min(xs) == min(ax, bx) and min(ys) == min(ay, by):
                     s = [np.sign((bx-ax)*(q[1]-ay) - (by-ay)*(q[0]-ax)) for q in p]
                     if 1 in s and -1 in s:
                         across[seg].add(F[k])
@@ -112,20 +111,25 @@ def foldable(g, use_directions=True):
 
 
 if __name__ == "__main__":
-    from foldwright import engine, grid, symmetry
-    from foldwright.figure import FIGURES
+    from foldwright import grid
+    from foldwright.app import read_drawing, tree_levels
+    from foldwright.figure import FIGURES, SHAPES
     bad = n = 0
-    for name, fig in FIGURES.items():
-        t = engine.build_tree(*fig.tree_input(), .02, .07)
-        s = symmetry.find(t)
-        t = symmetry.arrange(t, s) if s else t
-        par = [t.leaves.index(s.twin[l]) for l in t.leaves] if s else None
-        for M in (4, 8, 16):
+    jobs = [(k, dict(mode="stick", figure=f, stout=.5)) for k, f in FIGURES.items()]
+    jobs += [(k, dict(mode="shape", outlines=SHAPES[k], detail=1.0)) for k in ("Shark", "Wolf")]
+    for name, job in jobs:
+        for level, t, M in tree_levels(read_drawing(job))[:3]:
+            if M == 16 and len(t.leaves) > 7:
+                continue
+            s = t.symmetry
+            par = [t.leaves.index(s.twin[l]) for l in t.leaves] if s else None
             for ax in (("diagonal", "book") if s else (None,)):
                 r = grid.layouts(t, M, par, ax)
-                if r:
-                    ok = foldable(grid.GridPattern(t, r[0], r[1], M, ax, par).settle())[0]
+                for deep in (1, 2, 4) if r else ():
+                    g = grid.GridPattern(t, r[0], r[1], M, ax, par, deep).settle()
+                    ok = foldable(g)[0] and g.check() == (0.0, 0)
                     bad, n = bad + (not ok), n + 1
-                    print(name, 2 * M, ax, "stacks flat with the printed directions:", ok, flush=True)
-    print(n, "patterns,", bad, "bad")
+                    if not ok:
+                        print("WRONG", name, 2 * M, ax, deep, flush=True)
+    print(n, "patterns stack flat with the printed directions,", bad, "bad")
     sys.exit(bool(bad))

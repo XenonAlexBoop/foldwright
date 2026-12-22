@@ -30,6 +30,7 @@ class Tree:
     order: dict | None = None   # node -> neighbours counter-clockwise; None = as drawn
 
     symmetry = None
+    girth = None                # per limb: [(share of the way from u to v, drawn thickness)]
     dropped = ()
 
     def __post_init__(self):
@@ -100,18 +101,18 @@ class Tree:
     def copy(self):
         t = Tree(dict(self.pos), [Limb(e.u, e.v, e.points.copy(), e.length) for e in self.limbs], dict(self.names),
                  self.order)
-        t.symmetry, t.dropped = self.symmetry, self.dropped
+        t.symmetry, t.dropped, t.girth = self.symmetry, self.dropped, self.girth
         return t
 
 
 MAX_TIPS = 24
 
 
-def build_tree(nodes, edges, names=None, min_part=0.006, bundle=0.0):
+def build_tree(nodes, edges, names=None, min_part=0.006, join=0.0):
     """nodes: {id: (x, y, r)} (y up, r = radius of a drawn head), edges: [(a, b)].
 
-    bundle: where a limb ends in several tips all shorter than this share of the figure
-    (fingers, toes), keep only the longest one.
+    join: junctions closer than this share of the figure become one, so that a pair of legs
+    drawn side by side leaves the body at the same place.
     """
     names = dict(names or {})
     adj = defaultdict(set)
@@ -152,12 +153,9 @@ def build_tree(nodes, edges, names=None, min_part=0.006, bundle=0.0):
     # By default only stray specks go; the simpler option passes a larger min_part.
     while True:
         cut = min_part * tree.total
-        small = sorted((e.length, k) for k, e in enumerate(tree.limbs) if e.length < cut)
-        for n in tree.adj if bundle else ():
-            tips = sorted((tree.limbs[k].length, k) for v, k in tree.adj[n] if len(tree.adj[v]) == 1)
-            if len(tips) > 1 and len(tips) == len(tree.adj[n]) - 1 and tips[-1][0] < bundle * tree.total:
-                small = tips[:-1]
-                break
+        inner = lambda e: len(tree.adj[e.u]) > 2 and len(tree.adj[e.v]) > 2
+        small = sorted((e.length, k) for k, e in enumerate(tree.limbs)
+                       if e.length < (max(cut, join * tree.total) if inner(e) else cut))
         if not small or len(tree.limbs) <= 1:
             break
         e = tree.limbs[small[0][1]]

@@ -7,7 +7,7 @@ on the sheet as along the figure, this map folds the paper onto the figure:
     depth(p) = max over tips i of ( reach_i - distance(p, tip_i) )
 
 p goes to the point `depth` units from the figure's centre towards the winning tip.  Its
-height follows a zigzag of half a unit across the direction of travel.  Because all numbers
+height rises and falls across the direction of travel, up to the thickness of the drawn body.  Because all numbers
 are whole, every crease is a grid line, a half line, or a 45 degree line through grid points.
 Paper with negative depth belongs to no limb and is pleated away along the longest one.
 """
@@ -137,7 +137,7 @@ def _tip_distances(tree, lengths):
 
 def layouts(tree, M, partner=None, axis=None):
     """Best whole-number layout on an M x M sheet: (positions, limb lengths, scale) or None."""
-    for seed in range(1, 6):
+    for seed in range(1, 3 if M < 8 else 6):
         found = _try_layout(tree, M, partner, axis, 40, seed)
         if found:
             return found
@@ -209,10 +209,10 @@ class GridPattern:
     coordinates have equal parity; ridges can only run there.
     """
 
-    def __init__(self, tree, points, lengths, M, axis=None, partner=None):
+    def __init__(self, tree, points, lengths, M, axis=None, partner=None, height=1):
         self.tree, self.points, self.lengths = tree, np.asarray(points), np.asarray(lengths)
         self.M, self.G, self.axis, self.partner = M, 2 * M, axis, partner
-        self.kind = axis or "free"
+        self.height = height            # tallest pleat, in squares
         self._fold()
         self._crease()
 
@@ -303,21 +303,14 @@ class GridPattern:
                     self.tris.append(tri)
                     self.run.append(0 if dx else 1)
         self.cell = cell
-        # height of each vertex: 0 or 1 (half units)
-        self.z = np.zeros((G + 1, G + 1), int)
-        seen = {}
-        for tri, r in zip(self.tris, self.run):
-            for v in tri:
-                h = v[1 - r] % 2
-                if seen.setdefault(v, h) != h:
-                    raise FigureError("This layout can't be pleated flat.")
-                self.z[v] = h
+        self._heights()
         users = defaultdict(list)
         for k, tri in enumerate(self.tris):
             for a, b in zip(tri, tri[1:] + tri[:1]):
                 users[min(a, b), max(a, b)].append(k)
         self.users = users
         self.edges = {}                 # (a, b) -> (mv, role)
+        self.top = {}                   # pleat edges: is this the upper edge of the pleat?
         for (a, b), ks in users.items():
             if len(ks) == 1:
                 self.edges[a, b] = ("B", "rim")
@@ -330,15 +323,87 @@ class GridPattern:
                     self.edges[a, b] = ("F", "none")
                 continue
             along = 0 if a[1] == b[1] else 1            # direction of this grid edge
-            if self.run[f] == along:                    # travel runs along it: a pleat
-                self.edges[a, b] = ("?", "pleat")
-                continue
             pf = next(v for v in self.tris[f] if v not in (a, b))
             pg = next(v for v in self.tris[g] if v not in (a, b))
+            if self.run[f] == along:                    # travel runs along it
+                if self.z[pf] == self.z[pg]:            # the paper turns back: a pleat
+                    self.edges[a, b] = ("?", "pleat")
+                    self.top[a, b] = bool(self.z[a] > self.z[pf])
+                else:
+                    self.edges[a, b] = ("F", "none")
+                continue
             if self.place(pf) == self.place(pg):
                 self.edges[a, b] = ("?", "turn")        # travel doubles back
             else:
                 self.edges[a, b] = ("F", "hinge" if self._is_node(a) else "none")
+
+    def _heights(self):
+        """Height of every lattice vertex.
+
+        Vertices joined along the direction of travel share a height; neighbours across it differ
+        by one.  Heights count up from the tips, so limbs taper to points, and turn back at
+        `height`, so the body gets as deep as it was drawn and no deeper.
+        """
+        up = {}
+
+        def find(a):
+            while up.setdefault(a, a) != a:
+                up[a] = up[up[a]]
+                a = up[a]
+            return a
+        steps = []
+        for tri, r in zip(self.tris, self.run):
+            odd = next(v for v in tri if (v[0] + v[1]) % 2)
+            ex = next(v for v in tri if v != odd and v[1] == odd[1])
+            ey = next(v for v in tri if v != odd and v[0] == odd[0])
+            same, across = (ex, ey) if r == 0 else (ey, ex)
+            up[find(odd)] = find(same)
+            steps.append((odd, across))
+        near = defaultdict(set)
+        for a, b in steps:
+            a, b = find(a), find(b)
+            if a == b:
+                raise FigureError("This layout can't be pleated flat.")
+            near[a].add(b)
+            near[b].add(a)
+        far = {}
+        ring = {find((2 * int(p[0]), 2 * int(p[1]))) for p in self.points}
+        d = 0
+        while ring:
+            for a in ring:
+                far[a] = d
+            ring = {b for a in ring for b in near[a] if b not in far}
+            d += 1
+        H = self.height
+        self.z = np.zeros((self.G + 1, self.G + 1), int)
+        for i in range(self.G + 1):
+            for j in range(self.G + 1):
+                q = far[find((i, j))] % (2 * H)
+                self.z[i, j] = min(q, 2 * H - q)
+        for a, b in steps:
+            if abs(int(self.z[a]) - int(self.z[b])) != 1:
+                raise FigureError("This layout can't be pleated flat.")
+
+    def widths(self, k):
+        """Greatest paper height along limb k, one number per grid line from its u end to its v end."""
+        n = 2 * int(self.lengths[k])
+        out = np.zeros(n + 1, int)
+        e = self.tree.limbs[k]
+        for i in range(self.G + 1):
+            for j in range(self.G + 1):
+                q, p, _, s = self.spot(i, j)
+                c = None
+                if q == k:
+                    c = s if p == e.u else n - s
+                else:
+                    at = self.place((i, j))
+                    if at == (e.u,):
+                        c = 0
+                    elif at == (e.v,):
+                        c = n
+                if c is not None:
+                    out[c] = max(out[c], self.z[i, j])
+        return out
 
     def place(self, v):
         """The point of the figure where lattice vertex v lands, in a comparable form."""

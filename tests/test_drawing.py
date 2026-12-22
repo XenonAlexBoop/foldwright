@@ -11,7 +11,9 @@ _levels = app.tree_levels
 app.tree_levels = lambda *a: _levels(*a)[:2]      # the fine grids are covered by test_layers
 from foldwright.figure import Figure
 rng = np.random.default_rng(3); out = collections.Counter()
+import time
 for i in range(25):
+    t0 = time.time()
     f = Figure()
     for _ in range(rng.integers(2, 8)):
         if rng.random() < .2:
@@ -25,7 +27,7 @@ for i in range(25):
     for mode in ("stick", "shape"):
         job = dict(mode=mode, figure=f, outlines=[blob], detail=float(rng.random()), paper=[(20, 20), (21, 29.7), (30, 10)][i % 3])
         try:
-            plans = find_plans(job); out[mode + " ok"] += 1
+            t0 = time.time(); plans = find_plans(job); print(i, mode, round(time.time() - t0, 1), [len(p.tree.leaves) for p in plans if p.model], flush=True) if time.time() - t0 > 8 else None; out[mode + " ok"] += 1
             assert all(s.title and s.text is not None for p in plans for s in p.steps)
         except engine.FigureError as e:
             out[mode + ": " + str(e)[:70]] += 1

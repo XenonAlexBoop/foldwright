@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDial
                                QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QStackedWidget,
                                QVBoxLayout, QWidget)
 
-from . import draw, engine, grid, shapes, symmetry
+from . import draw, engine, grid, parts, shapes, symmetry
 from .draw import COLOUR, GROUND, INK, LINE, SOFT, WHITE, pen
 from .figure import FIGURES, SHAPES, Figure
 from .tutorial import GridPlan, OutlinePlan
@@ -88,6 +88,7 @@ def button(text, slot=None, name=None, check=False, tip=None):
 
 class Canvas(QWidget):
     changed = Signal()
+    told = Signal(str)
 
     def __init__(self):
         super().__init__()
@@ -99,15 +100,17 @@ class Canvas(QWidget):
         self.figure, self.outlines = Figure(), []
         self.stroke, self.drag, self.history = [], None, []
         self.skeleton, self.hover, self.symmetry = None, None, None
+        self.marks, self.parts, self.waiting = {}, None, None
 
     # -- state
     def snapshot(self):
-        self.history.append((self.mode, copy.deepcopy(self.figure), copy.deepcopy(self.outlines)))
+        self.history.append((self.mode, copy.deepcopy(self.figure), copy.deepcopy(self.outlines), copy.deepcopy(self.marks)))
         del self.history[:-60]
 
     def undo(self):
         if self.history:
-            _, self.figure, self.outlines = self.history.pop()
+            _, self.figure, self.outlines, self.marks = self.history.pop()
+            self.waiting = None
             self._done()
 
     def clear(self):
@@ -117,7 +120,8 @@ class Canvas(QWidget):
         if self.mode == "stick":
             self.figure = Figure()
         else:
-            self.outlines = []
+            self.outlines, self.marks = [], {}
+        self.waiting = None
         self._done()
 
     def empty(self):
@@ -134,11 +138,90 @@ class Canvas(QWidget):
     def _view(self):
         return QPointF(self.width() / 2, self.height() / 2), min(self.width(), self.height()) / 520
 
+    def _forget(self, k):
+        """Remove outline k and keep the symmetry marks of the others."""
+        del self.outlines[k]
+        new = lambda q: q - (q > k)
+        m = self.marks
+        self.marks = {"body": None if m.get("body") in (k, None) else new(m["body"]),
+                      "pairs": [[new(a), new(b)] for a, b in m.get("pairs", []) if k not in (a, b)],
+                      "single": [new(q) for q in m.get("single", []) if q != k],
+                      "double": [new(q) for q in m.get("double", []) if q != k]}
+
+    # -- symmetry tool
+    def limb_at(self, p):
+        """What a click means: an outline's index in Shape mode, a tip in Stick figure mode."""
+        if self.mode == "shape":
+            hits = [k for k, o in enumerate(self.outlines) if QPolygonF([QPointF(*q) for q in o]).containsPoint(QPointF(*p), Qt.OddEvenFill)]
+            return min(hits, key=lambda k: shapes.area(np.array(self.outlines[k]))) if hits else None
+        tips = self.figure.tips()
+        if not tips or not (self.figure.bone_at(p, 20) or self.figure.node_at(p, 20)):
+            return None
+        return min(tips, key=lambda n: math.dist(self.figure.nodes[n][:2], p))
+
+    def _free(self, k):
+        """Drop earlier symmetry marks of limb k."""
+        if self.mode == "stick":
+            self.figure.twins = [t for t in self.figure.twins if k not in t]
+            self.figure.alone.discard(k)
+            return
+        m = self.marks
+        m["pairs"] = [t for t in m.get("pairs", []) if k not in t]
+        for key in ("single", "double"):
+            m[key] = [q for q in m.get(key, []) if q != k]
+        if m.get("body") == k:
+            m["body"] = None
+
+    def mark(self, k, what, other=None):
+        self.snapshot()
+        self._free(k)
+        if what == "pair":
+            self._free(other)
+            (self.figure.twins if self.mode == "stick" else self.marks["pairs"]).append([k, other])
+        elif what == "axis":
+            self.figure.alone.add(k) if self.mode == "stick" else self.marks["single"].append(k)
+        elif what == "double":
+            self.marks["double"].append(k)
+        elif what == "body":
+            self.marks["body"] = k
+        self.waiting = None
+        self._done()
+
+    def _symmetry_click(self, p, at):
+        k = self.limb_at(p)
+        if self.waiting is not None:
+            a, self.waiting = self.waiting, None
+            if k is not None and k != a:
+                self.mark(a, "pair", k)
+            self.told.emit("")
+            self.update()
+            return
+        if k is None:
+            return
+        menu = QMenu(self)
+
+        def wait():
+            self.waiting = k
+            self.told.emit("Now click its twin. Click an empty spot to cancel.")
+            self.update()
+        menu.addAction("Pair it with another limb…", wait)
+        if self.mode == "shape":
+            menu.addAction("Make a mirrored copy as its twin", lambda: self.mark(k, "double"))
+        menu.addAction("Keep it on the axis, without a twin", lambda: self.mark(k, "axis"))
+        if self.mode == "shape":
+            menu.addAction("This is the body", lambda: self.mark(k, "body"))
+        menu.addSeparator()
+        menu.addAction("Let the app decide", lambda: self.mark(k, "auto"))
+        menu.popup(at)
+
     # -- mouse
     def mousePressEvent(self, e):
         if e.button() != Qt.LeftButton:
             return
         p = self.pos_of(e)
+        if self.tool == "symmetry":
+            self._symmetry_click(p, e.globalPosition().toPoint())
+            return
         if self.tool == "draw":
             self.stroke = [p]
         elif self.tool == "move" and self.mode == "stick":
@@ -157,7 +240,7 @@ class Canvas(QWidget):
                 for k in reversed(range(len(self.outlines))):
                     if QPolygonF([QPointF(*q) for q in self.outlines[k]]).containsPoint(QPointF(*p), Qt.OddEvenFill):
                         self.snapshot()
-                        del self.outlines[k]
+                        self._forget(k)
                         self._done()
                         break
 
@@ -243,15 +326,23 @@ class Canvas(QWidget):
         if self.mode == "stick":
             self._paint_figure(p)
         else:
-            p.setPen(pen(INK, 2.4))
-            p.setBrush(QColor(239, 190, 75, 110))
-            for o in self.outlines:
+            body = self.parts.body if self.parts else None
+            for k, o in enumerate(self.outlines):
+                p.setPen(pen(INK, 4 if k == self.waiting else 2.4))
+                p.setBrush(QColor(239, 190, 75, 210 if k == self.waiting else 160 if k == body else 80))
                 p.drawPolygon(QPolygonF([QPointF(*q) for q in o]))
             if self.skeleton:
                 N, E = self.skeleton
-                p.setPen(pen(INK, 3))
+                p.setPen(pen(INK, 1.6))
                 for a, b in E:
-                    p.drawLine(QPointF(*N[a][:2]), QPointF(*N[b][:2]))
+                    p.drawLine(QPointF(N[a][0], -N[a][1]), QPointF(N[b][0], -N[b][1]))
+            if self.symmetry:
+                for A, B in self.symmetry[0]:
+                    p.setPen(pen(QColor(200, 50, 31, 170), 4))
+                    p.drawLine(QPointF(*A), QPointF(*B))
+                for n, mark in self.symmetry[1].items():
+                    x, y = self.skeleton[0][n][:2]
+                    draw._chip(p, QPointF(x, -y), mark, 1, INK, WHITE)
         if len(self.stroke) > 1:
             p.setPen(pen(INK, 3))
             p.setBrush(Qt.NoBrush)
@@ -264,6 +355,9 @@ class Canvas(QWidget):
             for A, B in self.symmetry[0]:
                 p.setPen(pen(COLOUR, 17))
                 p.drawPolyline(QPolygonF([QPointF(*A), QPointF(*B)]))
+        if self.waiting in f.nodes:
+            p.setPen(pen(COLOUR, 4))
+            p.drawEllipse(QPointF(*f.nodes[self.waiting][:2]), 15, 15)
         for a, b in f.edges:
             A, B = np.array(f.nodes[a][:2]), np.array(f.nodes[b][:2])
             d = B - A
@@ -290,9 +384,7 @@ class Canvas(QWidget):
                     q = f.nodes[f.neighbours(n)[0]]
                     d = np.array([x - q[0], y - q[1]])
                     d = d / (np.linalg.norm(d) + 1e-9) * (r + 18)
-                    draw.font(p, 12, True)
-                    p.setPen(SOFT)
-                    p.drawText(QRectF(x + d[0] - 15, y + d[1] - 9, 30, 18), Qt.AlignCenter, mark)
+                    draw._chip(p, QPointF(x + d[0], y + d[1]), mark, 1, INK, WHITE)
         draw.font(p, 13)
         p.setPen(INK)
         for n in tips:
@@ -318,7 +410,7 @@ class Viewer(QWidget):
 
     def show_step(self, plan, step, animate=True):
         kind = lambda q: q is not None and q.kind == "finish"
-        if kind(step) != kind(self.step):
+        if kind(step) != kind(self.step) or plan is not self.plan:
             self.spin = None                            # each kind of picture has its own best angle
         self.plan, self.step = plan, step
         self.timer.stop()
@@ -330,6 +422,13 @@ class Viewer(QWidget):
             self.t = 1.0
         self.setCursor(Qt.OpenHandCursor if step is not None and step.kind in ("collapse", "finish") else Qt.ArrowCursor)
         self.update()
+
+    def reset(self):
+        self.spin = None
+        self.update()
+
+    def mouseDoubleClickEvent(self, _):
+        self.reset()
 
     def replay(self):
         if self.step is not None:
@@ -378,13 +477,13 @@ class Card(QPushButton):
         super().__init__()
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
-        self.setMinimumHeight(134)
+        self.setMinimumHeight(146)
         self.setAccessibleName(plan.title)
         self.plan = plan
         self.pic = None
 
     def sizeHint(self):
-        return QSize(390, 134)
+        return QSize(390, 146)
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -414,7 +513,7 @@ class Card(QPushButton):
         draw.font(p, 13)
         p.drawText(QRectF(134, 36, w, 54), Qt.TextWordWrap, self.plan.why)
         draw.font(p, 12.5, True)
-        p.drawText(QRectF(134, 92, w, 34), Qt.TextWordWrap | Qt.AlignBottom, "  ·  ".join(self.plan.stats))
+        p.drawText(QRectF(134, 88, w, 50), Qt.TextWordWrap | Qt.AlignBottom, "  ·  ".join(self.plan.stats))
 
 
 # ------------------------------------------------------------------ background work
@@ -438,46 +537,63 @@ class Worker(QThread):
             self.failed.emit("Something went wrong while working this out. Try changing the drawing a little.")
 
 
-def tree_levels(nodes, edges, names, symmetric):
+def tree_levels(source, symmetric=True):
     """[(level name, tree, grid units)] from easiest to most detailed."""
-    def tree(min_part, bundle):
-        t = engine.build_tree(nodes, edges, names, min_part, bundle)
-        s = symmetry.find(t) if symmetric else None
+    nodes, edges, names, pair, single, girth = source
+
+    def tree(wires, lost=()):
+        build = lambda join: engine.build_tree(nodes, wires, names, join=join)
+        t, s = symmetry.balance(build, pair, single) if symmetric else (build(0.0), None)
+        t.dropped = list(lost)
+        t.symmetry = s
+        t.girth = girth(t)
         return symmetry.arrange(t, s) if s else t
 
-    out = []
-    try:
-        easy = tree(0.02, 0.07)
-        out += [("Easiest", easy, 4), ("Simple", easy, 8)]
-    except engine.FigureError:
-        easy = None
-    full = tree(0.006, 0)
-    if easy is None or len(full.leaves) > len(easy.leaves):
+    full = tree(edges)
+
+    def without(share):
+        """The figure without its smallest tips.  Twins have equal length here, so pairs go together."""
+        cut = [n for n in full.leaves if full.limbs[full.adj[n][0][1]].length < share * full.total]
+        left = list(edges)
+        for n in cut:
+            while True:
+                mine = [e for e in left if n in e]
+                if len(mine) != 1:
+                    break
+                left.remove(mine[0])
+                n = mine[0][0] if mine[0][1] == n else mine[0][1]
+                if len(full.adj.get(n, ())) > 2:        # the hand stays, only its fingers go
+                    break
+        return tree(left, cut) if cut else full
+
+    trees = []
+    for share in (.04, .02):
         try:
-            # drop the tiniest tips from both sides alike, so the figure stays symmetric
-            cut = [n for n in full.leaves if full.limbs[full.adj[n][0][1]].length < .02 * full.total]
-            left = list(edges)
-            for n in cut:
-                while True:
-                    mine = [e for e in left if n in e]
-                    if len(mine) != 1:
-                        break
-                    left.remove(mine[0])
-                    n = mine[0][0] if mine[0][1] == n else mine[0][1]
-                    if len(full.adj.get(n, ())) > 2:    # the hand stays, only its fingers go
-                        break
-            middle = engine.build_tree(nodes, left, names)
-            middle.dropped = cut
-            s = symmetry.find(middle) if symmetric else None
-            middle = symmetry.arrange(middle, s) if s else middle
-            if cut and (easy is None or len(easy.leaves) < len(middle.leaves)):
-                out.append(("More detail", middle, 16))
+            trees.append(without(share))
         except engine.FigureError:
-            pass
-        out.append(("Every detail", full, 16))
-    else:
-        out.append(("Truer proportions", full, 16))
+            trees.append(full)
+    easy, middle = trees
+    out = [("Easiest", easy, 4), ("Simple", easy, 8)]
+    if len(easy.leaves) < len(middle.leaves) < len(full.leaves):
+        out.append(("More detail", middle, 16))
+    out.append(("Every detail" if len(easy.leaves) < len(full.leaves) else "Truer proportions", full, 16))
     return out
+
+
+def read_drawing(job):
+    """(nodes, edges, names, pairs of tips, tips on the axis, thickness function) of a drawing."""
+    if job["mode"] == "stick":
+        f = job["figure"]
+        nodes, edges, names = f.tree_input()
+        pair = {}
+        for a, b in f.twins:
+            pair[a], pair[b] = b, a
+        return nodes, edges, names, pair, set(f.alone), lambda t: parts.plain_girth(t, job.get("stout", .5))
+    up = [[(x, -y) for x, y in o] for o in job["outlines"]]
+    m = job.get("marks") or {}
+    f = parts.Figure(up, job["detail"], m.get("body"), m.get("pairs", ()), m.get("single", ()), m.get("double", ()))
+    job["parts"] = f
+    return f.nodes, f.edges, {}, f.twin_tips, f.axis_tips, f.girth
 
 
 def find_plans(job, progress=None, found=None):
@@ -489,20 +605,16 @@ def find_plans(job, progress=None, found=None):
         if found:
             found(plan)
 
-    if job["mode"] == "stick":
-        nodes, edges, names = job["figure"].tree_input()
-        flip = job["figure"].flip
-    else:
+    flip = job["figure"].flip if job["mode"] == "stick" else ()
+    outline = None
+    if job["mode"] == "shape":
         up = [[(x, -y) for x, y in o] for o in job["outlines"]]
-        names, flip = {}, ()
         fit = shapes.outline_fold(up)
         outline = OutlinePlan(fit, job["paper"])
         if fit["match"] > .85:
             add(outline)
     try:
-        if job["mode"] == "shape":
-            nodes, edges = shapes.skeleton(up, job["detail"])
-        levels = tree_levels(nodes, edges, names, job.get("symmetric", True))
+        levels = tree_levels(read_drawing(job), job.get("symmetric", True))
         for i, (level, t, M) in enumerate(levels):
             s = t.symmetry
             partner = [t.leaves.index(s.twin[n]) for n in t.leaves] if s else None
@@ -517,14 +629,19 @@ def find_plans(job, progress=None, found=None):
                     drawn = np.array([e.length for e in t.limbs]) * scale
                     if M == 4 and np.abs(lengths - drawn).sum() > .3 * lengths.sum():
                         continue                        # too coarse to look like the drawing
-                    g = grid.GridPattern(t, points, lengths, M, axis, partner).settle()
+                    # pleats as deep as the drawn body
+                    on = set(s.spine) if s else set()
+                    body = [max(w for _, w in t.girth[k]) for k, e in enumerate(t.limbs) if e.u in on and e.v in on]
+                    thick = max(body or [max(w for _, w in row) for row in t.girth]) * scale * 2
+                    deep = min(max(1, int(np.ceil(thick - .25))), M)
+                    g = grid.GridPattern(t, points, lengths, M, axis, partner, deep).settle()
                 except engine.FigureError as e:
                     problem = e
                     continue
                 add(GridPlan(g, scale, job["paper"], level, flip, job.get("one_colour", False)))
     except engine.FigureError as e:
         problem = e
-    if job["mode"] == "shape" and outline not in plans:
+    if outline is not None and outline not in plans:
         add(outline)
     if not plans:
         raise problem or engine.FigureError("I couldn't fit that figure on the grid. Try fewer limbs, or make the shortest ones longer.")
@@ -584,7 +701,8 @@ class Window(QMainWindow):
             tools.addWidget(b)
         tools.addSpacing(18)
         for k, (t, m, tip) in enumerate((("Pencil", "draw", "Draw a stroke"), ("Move", "move", "Drag a joint"),
-                                         ("Eraser", "erase", "Click a limb or shape to remove it"))):
+                                         ("Eraser", "erase", "Click a limb or shape to remove it"),
+                                         ("Symmetry", "symmetry", "Click a limb to say which one is its twin"))):
             b = button(t, lambda _=0, m=m: self.set_tool(m), check=True, tip=tip)
             self.tool_group.addButton(b, k)
             tools.addWidget(b)
@@ -594,6 +712,10 @@ class Window(QMainWindow):
         tools.addWidget(self.undo_btn)
         tools.addWidget(self.clear_btn)
         left.addLayout(tools)
+        self.hint = label("", "soft")
+        self.hint.hide()
+        self.canvas.told.connect(self._hint)
+        left.addWidget(self.hint)
         left.addWidget(self.canvas, 1)
         row.addLayout(left, 1)
 
@@ -613,7 +735,7 @@ class Window(QMainWindow):
         d.addWidget(label("Small bumps", "h2"))
         self.detail = QSlider(Qt.Horizontal)
         self.detail.setRange(0, 100)
-        self.detail.setValue(50)
+        self.detail.setValue(80)
         self.detail.setAccessibleName("How many small bumps become limbs")
         self.detail.valueChanged.connect(self._drawing_changed)
         d.addWidget(self.detail)
@@ -623,6 +745,21 @@ class Window(QMainWindow):
         ends.addWidget(label("Make limbs", "soft"))
         d.addLayout(ends)
         s.addWidget(self.detail_box)
+        self.stout_box = QWidget()
+        d = QVBoxLayout(self.stout_box)
+        d.setContentsMargins(0, 0, 0, 10)
+        d.addWidget(label("Body thickness", "h2"))
+        self.stout = QSlider(Qt.Horizontal)
+        self.stout.setRange(0, 100)
+        self.stout.setValue(45)
+        self.stout.setAccessibleName("Body thickness")
+        d.addWidget(self.stout)
+        ends = QHBoxLayout()
+        ends.addWidget(label("Slim", "soft"))
+        ends.addStretch()
+        ends.addWidget(label("Chunky", "soft"))
+        d.addLayout(ends)
+        s.addWidget(self.stout_box)
         s.addWidget(label("Your paper", "h2"))
         self.paper = QComboBox()
         self.paper.addItems(PAPERS)
@@ -706,12 +843,21 @@ class Window(QMainWindow):
         self.examples.clear()
         self.examples.addItems(["Choose…", *(FIGURES if m == "stick" else SHAPES)])
         self.detail_box.setVisible(m == "shape")
+        self.stout_box.setVisible(m == "stick")
+        self.canvas.waiting = None
         self._drawing_changed()
 
     def set_tool(self, t):
         self.canvas.tool = t
-        self.tool_group.button(("draw", "move", "erase").index(t)).setChecked(True)
-        self.canvas.setCursor({"draw": Qt.CrossCursor, "move": Qt.OpenHandCursor, "erase": Qt.PointingHandCursor}[t])
+        self.tool_group.button(("draw", "move", "erase", "symmetry").index(t)).setChecked(True)
+        self.canvas.setCursor({"draw": Qt.CrossCursor, "move": Qt.OpenHandCursor, "erase": Qt.PointingHandCursor, "symmetry": Qt.PointingHandCursor}[t])
+        self.canvas.waiting = None
+        self._hint("Click a limb to set its twin, or to keep it on the axis. Limbs with the same number are a pair." if t == "symmetry" else "")
+
+    def _hint(self, text):
+        self.hint.setText(text or ("Click a limb to set its twin, or to keep it on the axis. Limbs with the same number are a pair."
+                                   if self.canvas.tool == "symmetry" else ""))
+        self.hint.setVisible(bool(self.hint.text()))
 
     def _example(self, _):
         t = self.examples.currentText()
@@ -720,38 +866,40 @@ class Window(QMainWindow):
             if self.canvas.mode == "stick":
                 self.canvas.figure = copy.deepcopy(FIGURES[t])
             else:
-                self.canvas.outlines = [list(SHAPES[t])]
+                self.canvas.outlines, self.canvas.marks = copy.deepcopy(SHAPES[t] if isinstance(SHAPES[t][0], list) else [SHAPES[t]]), {}
             self._drawing_changed()
 
     def _drawing_changed(self, *_):
         c = self.canvas
-        c.skeleton = c.symmetry = None
+        c.skeleton = c.symmetry = c.parts = None
         text, name = "", "soft"
         try:
             if c.empty():
                 text = "Nothing drawn yet."
             else:
-                if c.mode == "stick":
-                    nodes, edges, names = c.figure.tree_input()
-                else:
-                    c.skeleton = nodes, edges = shapes.skeleton(c.outlines, self.detail.value() / 100)
-                    names = {}
-                tree = engine.build_tree(nodes, edges, names)
+                job = dict(mode=c.mode, figure=c.figure, outlines=c.outlines, marks=c.marks, detail=self.detail.value() / 100)
+                nodes, edges, names, pair, single, _ = read_drawing(job)
+                if c.mode == "shape":
+                    c.skeleton, c.parts = (nodes, edges), job["parts"]
+                build = lambda join: engine.build_tree(nodes, edges, names, join=join)
+                tree, sym = symmetry.balance(build, pair, single) if self.symmetric.isChecked() else (build(0.0), None)
                 n = len(tree.leaves)
-                text = f"{n} limb ends, all kept in the fold. " + (
+                text = f"{n} limb ends. " + (
                     "Comfortable to fold." if n <= 6 else "A challenge." if n <= 10 else
-                    "Expert level: use a large sheet. You will also get a simpler option.")
-                sym = symmetry.find(tree) if self.symmetric.isChecked() else None
+                    "Expert level: use a large sheet. You will also get simpler options.")
                 if sym:
                     axis = [k for k in tree.leaves if sym.twin[k] == k]
                     pairs = (n - len(axis)) // 2
-                    text += f"\n\nThe gold band is the axis of symmetry. {pairs} pair{'s' * (pairs != 1)} of tips match across it."
-                    if sym.cost > .01:
-                        text += " Pairs you drew unequal will be made the same length."
-                    if c.mode == "stick":
-                        self._show_symmetry(tree, sym)
+                    band = "red line" if c.mode == "shape" else "gold band"
+                    text += (f"\n\nThe {band} is the axis of symmetry. {pairs} pair{'s' * (pairs != 1)} of limbs, marked with numbers"
+                             + (f", and {len(axis)} on the axis." if axis else "."))
+                    self._show_symmetry(tree, sym)
                 elif self.symmetric.isChecked():
-                    text += "\n\nNo left and right pairs found, so the fold won't be symmetric."
+                    text += "\n\nNo left and right pairs found."
+                if self.symmetric.isChecked():
+                    text += " If that's wrong, use the Symmetry tool above the drawing."
+                text += ("\n\nTip: draw the body, each leg and each fin as separate outlines. They may overlap."
+                         if c.mode == "shape" and len(c.outlines) == 1 else "")
                 if c.mode == "stick":
                     text += "\n\nDouble-click a tip to name it or give it the back colour."
         except engine.FigureError as e:
@@ -797,7 +945,7 @@ class Window(QMainWindow):
         c = self.canvas
         job = dict(mode=c.mode, figure=copy.deepcopy(c.figure), outlines=copy.deepcopy(c.outlines), paper=self.paper_size(),
                    detail=self.detail.value() / 100,
-                   symmetric=self.symmetric.isChecked(), one_colour=self.one_colour.isChecked())
+                   marks=copy.deepcopy(c.marks), stout=self.stout.value() / 100, symmetric=self.symmetric.isChecked(), one_colour=self.one_colour.isChecked())
         self.fresh = True
         self.busy.setValue(0)
         self.busy.show()
@@ -828,6 +976,7 @@ class Window(QMainWindow):
             for b in self.cards.buttons():
                 self.cards.removeButton(b)
                 self.card_box.removeWidget(b)
+                b.hide()
                 b.deleteLater()
         k = len(self.plans)
         self.plans.append(plan)
@@ -872,6 +1021,7 @@ class Window(QMainWindow):
             self.view_group.addButton(b, k)
             bar.addWidget(b)
         bar.addStretch()
+        bar.addWidget(button("Reset view", lambda: self.big.reset(), tip="Back to the angle of your drawing"))
         right.addLayout(bar)
         self.big = Viewer()
         right.addWidget(self.big, 1)
@@ -907,7 +1057,7 @@ class Window(QMainWindow):
             return
         s = next(s for s in reversed(plan.steps) if s.kind == ("finish", "sheet", "collapse")[k])
         self.big.show_step(plan, s, False)
-        self.caption.setText(("The pose from your drawing. Every limb is one grid square wide, as it comes out of the fold. Drag to turn it.",
+        self.caption.setText(("The pose from your drawing. Limbs and body are as thick as you drew them, where the paper allows. Drag to turn it.",
                               f"Every crease is a line of the {plan.G} × {plan.G} grid or a diagonal through its corners. Red is mountain, blue is valley."
                               + (" The wide grey line is the axis of symmetry." if plan.axis else ""),
                               "Straight after folding, seen from above: the paper stands along your figure. Then each limb is bent into place.")[k])
@@ -1014,7 +1164,7 @@ class Window(QMainWindow):
         if path:
             c = self.canvas
             try:
-                Path(path).write_text(json.dumps({"mode": c.mode, "figure": c.figure.to_json(), "outlines": c.outlines}), "utf-8")
+                Path(path).write_text(json.dumps({"mode": c.mode, "figure": c.figure.to_json(), "outlines": c.outlines, "marks": c.marks}), "utf-8")
             except OSError as e:
                 QMessageBox.warning(self, "Not saved", str(e))
 
@@ -1032,6 +1182,7 @@ class Window(QMainWindow):
             return
         self.canvas.snapshot()
         self.canvas.figure, self.canvas.outlines = fig, outs
+        self.canvas.marks = d["marks"] if isinstance(d.get("marks"), dict) else {}
         self.set_mode(mode)
 
     def closeEvent(self, e):

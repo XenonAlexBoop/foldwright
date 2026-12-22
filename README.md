@@ -8,13 +8,14 @@ Draw a stick figure or a shape. Foldwright works out how to fold a sheet of pape
 
 Python is not needed. Everything is inside the download.
 
-**[Start it](#start-it)** · **[Use it](#use-it)** · **[How it works](#the-idea-behind-it)** · **[Limits](#limits)** · **[Example tutorial (PDF)](docs/example-tutorial.pdf)** · **[All versions](https://github.com/XenonAlexBoop/foldwright/releases)**
+**[Start it](#start-it)** · **[Use it](#use-it)** · **[How it works](#the-idea-behind-it)** · **[Limits](#limits)** · **[Example tutorial: a shark (PDF)](docs/example-tutorial.pdf)** · **[All versions](https://github.com/XenonAlexBoop/foldwright/releases)**
 
 ![The options page](docs/img/step-choose.png)
 
-| Your drawing | Crease pattern | Finished pose |
+| Your drawing | Crease pattern | Finished figure |
 |---|---|---|
-| ![Stick figure of a T. rex](docs/img/t-rex-draw.png) | ![Crease pattern](docs/img/t-rex-pattern.png) | ![Folded figure](docs/img/t-rex-pose.png) |
+| ![Outline of a shark](docs/img/shark-draw.png) | ![Crease pattern of the shark](docs/img/shark-pattern.png) | ![Folded shark](docs/img/shark-pose.png) |
+| ![Stick figure of a T. rex](docs/img/t-rex-draw.png) | ![Crease pattern of the T. rex](docs/img/t-rex-pattern.png) | ![Folded T. rex](docs/img/t-rex-pose.png) |
 
 ## Start it
 
@@ -40,7 +41,11 @@ With [Python 3.10 or newer](https://www.python.org/downloads/), [download the so
 |---|---|---|
 | ![Draw screen](docs/img/step-draw.png) | ![Choose screen](docs/img/step-choose.png) | ![Fold screen](docs/img/step-fold.png) |
 
-1. **Draw.** Each stroke is a limb. A circle is a head. Double-click the end of a limb to name it. Or switch to *Shape* and draw an outline. A gold band shows the axis of symmetry the app found, and matching numbers show the left/right pairs. Pick the front and back colour of your paper; double-click a tip if it should show the back colour.
+1. **Draw.** Two ways:
+   - *Stick figure:* each stroke is a limb and a circle is a head. The *Body thickness* slider sets how chunky it gets.
+   - *Shape:* draw the body, each leg, each fin and the tail as separate outlines. They may overlap. The app uses their real thickness.
+
+   The app marks the axis of symmetry and gives both limbs of a pair the same number. If it guessed wrong, pick the *Symmetry* tool and click a limb: pair it with another one, make a mirrored copy, or keep it on the axis. You can also choose the front and back colour of your paper.
 2. **Choose.** Compare the options, from a coarse grid to a fine one, each with the axis of symmetry corner to corner or edge to edge. Detailed options appear a little later, because every one is checked.
 3. **Fold.** Fold the grid, add the diagonals, gather the limbs, then bend them into the pose one at a time. *Save or print* gives you a PDF tutorial, a full-size template to fold directly on, and a FOLD file for https://origamisimulator.org
 
@@ -52,6 +57,7 @@ Start with the **Bird** example and its 8 × 8 grid.
 - The sheet is folded into a grid of 8, 16 or 32 squares. Every fold of the grid brings an edge onto a crease that is already there, so nothing is measured.
 - Every limb becomes a whole number of squares long. The app searches for the placement of the tips on grid points that makes the figure as large as possible. Two tips must be at least as far apart on the sheet as along the figure.
 - That placement decides every other crease, and all of them are grid lines or 45° diagonals through grid points. Origami designers call this *box pleating*.
+- The paper is pleated as deep as the drawn body is thick, so a whale gets a belly and a snake doesn't. Deeper pleats also mean fewer creases.
 - It looks for a body axis and left/right pairs, even in a side view. The axis of symmetry can run from corner to corner or from edge to edge, and you get both.
 - Before you see a pattern, a solver finds an actual stacking of its layers in which no paper passes through other paper. The mountains and valleys come from that stacking.
 
@@ -61,9 +67,9 @@ For drawn shapes it first finds the centre lines of the shape and treats those a
 
 - You get the *base* in the pose you drew: the right limbs in about the right lengths. Rounding and expression are up to you.
 - After the creases are made, the paper gathers together almost all at once. That is normal for this kind of model and is the hardest part. The animation of it is approximate.
-- A limb can't be shorter than two grid squares, so tiny details come out larger than drawn. The card shows how true each option is to your proportions.
+- A limb can't be shorter than two grid squares, so tiny details come out larger than drawn. The card shows how close the lengths and the thickness are to your drawing.
 - The maths ignores paper thickness. A 32 × 32 grid needs thin paper of about 35 cm or more. The maximum is 24 limb ends.
 
 ## Files
 
-`foldwright/engine.py` reading the drawing · `grid.py` placement and creases · `layers.py` stacking check · `shapes.py` outlines · `symmetry.py` axis and pairs · `model.py` finished figure · `figure.py` drawing · `tutorial.py` steps · `draw.py` pictures and PDFs · `app.py` window · `tests/` checks
+`foldwright/engine.py` reading the drawing · `grid.py` placement and creases · `layers.py` stacking check · `shapes.py` outlines · `symmetry.py` axis and pairs · `parts.py` separate outlines and thickness · `model.py` finished figure · `figure.py` drawing · `tutorial.py` steps · `draw.py` pictures and PDFs · `app.py` window · `tests/` checks

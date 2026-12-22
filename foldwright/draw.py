@@ -322,9 +322,9 @@ def solid(p, rect, plan, t, spin=(-0.5, 0.95), u=1.0, labels=True):
 FINISH_SPIN = (-0.32, 0.16)
 
 
-def finished(p, rect, plan, spin=FINISH_SPIN, u=1.0, thumb=False, labels=True, done=None, mark=None):
+def finished(p, rect, plan, spin=FINISH_SPIN, u=1.0, thumb=False, labels=True, done=None, mark=None, slim=True):
     """The posed figure in the chosen paper colours."""
-    facets, tips = plan.model.facets(done)
+    facets, tips = plan.model.facets(done, slim)
     pts = np.vstack([f[0] for f in facets])
     centre = (pts.max(0) + pts.min(0)) / 2
     yaw, pitch = spin
@@ -382,7 +382,7 @@ def step(p, rect, plan, s, u=1.0, t=None, spin=None):
     elif s.kind == "collapse":
         solid(p, rect, plan, d["to"] if t is None else t, spin or (-0.5, 0.95), u)
     elif s.kind == "finish":
-        finished(p, rect, plan, spin or FINISH_SPIN, u, done=d.get("done"), mark=d.get("mark"))
+        finished(p, rect, plan, spin or FINISH_SPIN, u, done=d.get("done"), mark=d.get("mark"), slim=d.get("slim", True))
 
 
 # ------------------------------------------------------------------ files

@@ -104,7 +104,15 @@ class GridPlan(Plan):
         self.g, self.tree, self.one_colour, self.level = g, t, one_colour, level
         self.flip = {n for n in flip if n in t.leaves}
         self.axis = g.axis
-        self.model = Model(g)
+        thick = None
+        if t.girth:                                     # drawn thickness, in squares, at every grid line
+            thick = []
+            for row, h in zip(t.girth, (2 * int(q) for q in g.lengths)):
+                thick.append(np.interp(np.linspace(0, 1, h + 1), [a for a, _ in row], [b * scale * 2 for _, b in row]))
+        self.model = m = Model(g, thick)
+        body = [k for k, e in enumerate(t.limbs) if e.u in m.on and e.v in m.on] or range(len(t.limbs))
+        got = sum(float(np.minimum(m.have[k], m.want[k]).sum()) for k in body)
+        self.stout = got / max(1e-9, sum(float(m.want[k].sum()) for k in body))
         twin = t.symmetry.twin if t.symmetry else {}
         self.letter, fresh = {}, iter(LETTERS)
         for n in t.leaves:
@@ -125,7 +133,7 @@ class GridPlan(Plan):
             f"Leaves out {len(t.dropped)} small tips." if t.dropped else "Every limb you drew."
             if self.match > .7 else "Every limb you drew. Tiny tips come out larger than drawn.")
         hard = {8: "Easy", 16: "Medium", 32: "Hard"}[self.G]
-        self.stats = [f"{self.G} × {self.G} grid", f"{len(t.leaves)} limb ends", f"{self.match * 100:.0f}% like your drawing",
+        self.stats = [f"{self.G} × {self.G} grid", f"{len(self.creases)} creases", f"lengths {self.match * 100:.0f}%, thickness {self.stout * 100:.0f}% as drawn",
                       f"figure {self.size:.0f} cm", hard]
         self._frames = None
         self.steps = self._steps()
@@ -164,6 +172,11 @@ class GridPlan(Plan):
         j = self.tree.limb_between(tw[e.u], tw[e.v])
         return [k] if j == k else [k, j]
 
+    def group(self, k):
+        """Limb k with its twin; the pieces of the body count as one."""
+        core = sorted(self.model.core)
+        return core if k in core else self.both(k)
+
     def both_name(self, k):
         ks = self.both(k)
         if len(ks) == 1:
@@ -200,10 +213,10 @@ class GridPlan(Plan):
             m = np.add(a, b) / 2
             c = min(range(len(g.tris)), key=lambda k: float(np.abs(np.mean(g.tris[k], 0) - m).sum()))
             k = self.region[c][0]
-            near.setdefault(min(self.both(k)), []).append(q)
+            near.setdefault(min(self.group(k)), []).append(q)
         order = {}
         for n, v, k, _ in self.model.walk:
-            order.setdefault(min(self.both(k)), len(order))
+            order.setdefault(min(self.group(k)), len(order))
         chunks = []
         for k in sorted(near, key=lambda k: order.get(k, 99)):
             done, pairs = set(), []
@@ -243,9 +256,9 @@ class GridPlan(Plan):
         # gather the paper limb by limb: big limbs first, then what branches off them
         seen = []
         size = lambda k: -g.lengths[k]
-        for k in sorted({min(self.both(k)) for k in range(len(t.limbs))},
+        for k in sorted({min(self.group(k)) for k in range(len(t.limbs))},
                         key=lambda k: (k not in self.model.core, not any(len(t.adj[n]) == 1 and n in self.model.on for n in (t.limbs[k].u, t.limbs[k].v)), order.get(k, 0), size(k))):
-            ks = self.both(k)
+            ks = self.group(k)
             cells = {v for q, (r, spare) in enumerate(self.region) if r in ks and not spare for v in g.tris[q]}
             half = [v for q, (r, spare) in enumerate(self.region) if r == k and not spare for v in g.tris[q]]
             if not cells:
@@ -257,15 +270,15 @@ class GridPlan(Plan):
             if tipn is not None:
                 p = tuple(int(q) * 2 for q in g.points[t.leaves.index(tipn)])
                 how = (f"Its tip is the point {p[0]},{p[1]}. Pinch the red lines that lead to the tip and push the blue lines between them down, "
-                       "like closing an umbrella. The paper gathers into a narrow strip.")
+                       "like closing an umbrella. The paper gathers into a pointed strip.")
             else:
-                how = "Its creases run side by side. Fold them back and forth like a fan, so the paper becomes a narrow strip joining the limbs."
+                how = "Its creases run side by side. Fold them back and forth like a fan, so the paper becomes a strip joining the limbs."
             out.append(Step(f"Gather {self.both_name(k)}", where + how + "\n\nJust shape it and let it relax. Everything closes together in the next steps.",
                             "limb", {"limbs": ks, "seen": list(seen)}))
             seen += ks
         out.append(Step("Close the model halfway", "Now gather all the limbs at once, starting from the middle of the sheet and working out. The sheet shrinks towards the figure.",
                         "collapse", {"from": 0.0, "to": 0.6}))
-        out.append(Step("Close it completely", "Press the pleats together until every limb is a strip one square wide. "
+        out.append(Step("Close it completely", "Press the pleats together until every limb is a flat strip. "
                         "If a place resists, open it a little and look for a crease that points the wrong way.", "collapse", {"from": 0.6, "to": 1.0}))
         rows = []
         for n in t.leaves:
@@ -274,7 +287,16 @@ class GridPlan(Plan):
             k = t.adj[n][0][1]
             rows.append(f"•  {self.both_name(k)}: {2 * g.lengths[k]} squares long, {2 * g.lengths[k] * self.cell:.1f} cm")
         out.append(Step("Lay the figure flat", "Swing the limbs left or right, like pages of a book, until the model lies flat. You should count:\n" + "\n".join(rows),
-                        "finish", {"done": 0}))
+                        "finish", {"done": 0, "slim": False}))
+        thin, marks = [], []
+        for k in sorted({min(self.both(k)) for k in range(len(t.limbs))} - self.model.core, key=lambda k: order.get(k, 0)):
+            wide, goal = self.model.have[k].max(), max(1, round(float(np.percentile(self.model.want[k], 80))))
+            if wide >= goal + 1:
+                thin.append(f"•  {self.both_name(k)}: from {wide:.0f} to {goal} square{'s' * (goal != 1)} wide")
+                marks += self.both(k)
+        if thin:
+            out.append(Step("Slim the limbs", "These flaps came out wider than you drew them. Fold their long edges inwards along the grid creases, the same on both sides:\n"
+                            + "\n".join(thin) + "\nThe rest of the body keeps its full depth.", "finish", {"done": 0, "mark": marks}))
         turned = [self.tip(n) for n in t.leaves if n in self.flip]
         moves = self.model.moves
         for i, m in enumerate(moves):

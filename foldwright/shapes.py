@@ -80,10 +80,10 @@ def _thin(mask):
             return a.astype(bool)
 
 
-def skeleton(outlines, detail=0.5):
+def skeleton(outlines, detail=0.5, spots=False):
     """Centre-line tree of a drawn shape.  detail 0..1: how small a bump still counts as a limb.
 
-    Returns nodes {id: (x, y, 0)}, edges.
+    Returns nodes {id: (x, y, 0)}, edges, and with `spots` also [(x, y, radius)] along the lines.
     """
     mask, cell, org = raster(outlines)
     lab, n = ndimage.label(mask)
@@ -177,6 +177,9 @@ def skeleton(outlines, detail=0.5):
             for k, p in zip(names, line):
                 nodes[k] = conv(p)
             edges += list(zip(names, names[1:]))
+    if spots:
+        keep = list(adj)
+        return nodes, edges, np.array([[*conv(P[k])[:2], r[k] * cell] for k in keep])
     return nodes, edges
 
 

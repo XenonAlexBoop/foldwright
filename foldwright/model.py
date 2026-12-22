@@ -9,14 +9,16 @@ from .shapes import simplify
 
 
 class Model:
-    """Works in grid cells.  Every flap is one cell wide, as in the folded base.
+    """Works in grid cells.  Limbs are as thick as drawn, where the folded paper is wide enough.
 
     moves: bends in folding order, each {limbs, kind, angle, cells, node}.  facets(done) builds
     the figure with only the first `done` moves made; the rest of the limbs stay straight.
     """
 
-    def __init__(self, g):
+    def __init__(self, g, thick=None):
         self.g, t = g, g.tree
+        self.have = [g.widths(k).astype(float) for k in range(len(t.limbs))]
+        self.want = thick or [np.ones_like(h) for h in self.have]
         self.tree = t
         sym = t.symmetry
         self.spine = spine = sym.spine if sym else []
@@ -68,7 +70,14 @@ class Model:
                 ax = t.pos[c] - t.pos[n]
                 s = [ax[0] * d[1] - ax[1] * d[0] for d in (t.pos[a] - t.pos[n], t.pos[b] - t.pos[n])]
                 votes += 1 if s[0] * s[1] > 0 else -1
-        self.side_view = votes > 0
+        # a fin drawn off the axis without a twin can only be seen from the side
+        off = 0
+        for n, a in (sym.singles if sym else []):
+            i = self.spine.index(n) if n in self.spine else None
+            c = None if i is None else self.spine[i + 1] if i + 1 < len(self.spine) else self.spine[i - 1] if i else None
+            if c is not None:
+                off += abs(math.sin(t._angle(n, a) - t._angle(n, c))) > .4
+        self.side_view = votes > 0 or off > 0
 
     def _moves(self):
         """Joints first, then bends, body before limbs and big before small."""
@@ -132,7 +141,14 @@ class Model:
             out[k] = np.array(P)
         return out, at
 
-    def facets(self, done=None):
+    def width(self, k, slim=True):
+        """Thickness at every grid line of limb k, from its u end to its v end."""
+        w = np.minimum(self.have[k], np.maximum(self.want[k], .5)) if slim else self.have[k]
+        if len(w) > 2:                                  # paper bends smoothly between grid lines
+            w = np.r_[w[0], (w[:-2] + 2 * w[1:-1] + w[2:]) / 4, w[-1]]
+        return np.maximum(w, .06)
+
+    def facets(self, done=None, slim=True):
         """([(corners 4x3, limb, outward normal)], {tip: position})."""
         done = len(self.moves) if done is None else done
         t = self.tree
@@ -142,25 +158,37 @@ class Model:
         first = {}
         for n, a, b in (t.symmetry.pairs if t.symmetry else []):
             first[n, a], first[n, b] = 1, -1
-        node_w = {n: (1.0 if len(t.adj[n]) == 1 else 1.55 if any(k in self.core for _, k in t.adj[n]) else 1.2) for n in self.spine}
-        for i in (0, -1):
-            if self.spine and len(t.adj[self.spine[i]]) > 1:
-                node_w[self.spine[i]] = 1.15
+        low = {n: p[1] for n, p in at.items()}
+        for n, a, b in (t.symmetry.pairs if t.symmetry else []):
+            if low.get(a, 0) > low.get(b, 0):           # the twin drawn lower is the nearer one
+                first[n, a], first[n, b] = -1, 1
+        wide = {}
+        for k, e in enumerate(t.limbs):
+            w = self.width(k, slim)
+            if e.u in self.on and e.v in self.on:
+                wide[e.u], wide[e.v] = max(wide.get(e.u, 0), w[0]), max(wide.get(e.v, 0), w[-1])
         for n, v, k, par in self.walk:
             s = sign[n] or (first.get((n, v), 0) if self.side_view else 0)
             sign[v] = s
-            z0 = depth[n] if sign[n] or not s else s * .42
+            z0 = depth[n] if sign[n] or not s else s * (.12 + .2 * wide.get(n, 1))
             depth[v] = z0 + s * .1 * self.cells[k]
             if n in self.on and v in self.on:
                 continue
-            tip = len(t.adj[v]) == 1
-            self._strip(out, [k], [paths[k]], z0, depth[v], [0, .55, 1] if tip else [0, 1], [.95, .8, .04] if tip else [1.0, .9])
+            w = self.width(k, slim)
+            w = w if t.limbs[k].u == n else w[::-1]
+            if len(t.adj[v]) == 1:
+                w = np.r_[w[:-1], .05]
+            self._strip(out, [k], [paths[k]], z0, depth[v], np.linspace(0, 1, len(w)), w)
         if len(self.spine) > 1:
             ks = [t.limb_between(a, b) for a, b in zip(self.spine, self.spine[1:])]
             chain = [paths[k] if np.allclose(paths[k][0], at[a]) else paths[k][::-1] for k, a in zip(ks, self.spine)]
-            L = np.r_[0, np.cumsum([self.cells[k] for k in ks])]
-            w = [.05 if len(t.adj[n]) == 1 else node_w[n] for n in self.spine]
-            self._strip(out, ks, chain, 0.0, 0.0, L / L[-1], w)
+            w = []
+            for k, a, b in zip(ks, self.spine, self.spine[1:]):
+                q = self.width(k, slim)
+                q = (q if t.limbs[k].u == a else q[::-1]).copy()
+                q[0], q[-1] = [.05 if len(t.adj[n]) == 1 else wide[n] for n in (a, b)]
+                w += list(q[1:] if w else q)
+            self._strip(out, ks, chain, 0.0, 0.0, np.linspace(0, 1, len(w)), w)
         return out, {n: np.array([*at[n], depth[n]]) for n in t.leaves}
 
     def _strip(self, out, ks, paths, z0, z1, stops, widths):
@@ -180,7 +208,7 @@ class Model:
             joint.append(c / q / max(q / 2, .62) if q > .2 else a)
         joint = np.array(joint + [n[-1]])
         s = np.r_[0, np.cumsum(L)] / L.sum()
-        tt = np.unique(np.round(np.r_[s, stops, np.linspace(0, 1, 7 if len(ks) == 1 else 21)], 9))
+        tt = np.unique(np.round(np.r_[s, stops, np.linspace(0, 1, 7 if len(ks) == 1 else 29)], 9))
         rows = []
         for t in tt:
             c = np.array([np.interp(t, s, P[:, 0]), np.interp(t, s, P[:, 1])])
@@ -188,7 +216,7 @@ class Model:
             w = float(np.interp(t, stops, widths))
             z = z0 + (z1 - z0) * t
             if self.side_view:
-                rows.append(np.array([[*(c + v * w / 2), z], [*(c - v * w / 2), z + .24 * w], [*(c - v * w / 2), z - .24 * w]]))
+                rows.append(np.array([[*(c + v * w / 2), z], [*(c - v * w / 2), z + .2 * w], [*(c - v * w / 2), z - .2 * w]]))
             else:
                 rows.append(np.array([[*c, z + .3 * w], [*(c + v * w / 2), z], [*(c - v * w / 2), z]]))
         for p, q, t in zip(rows, rows[1:], (tt[1:] + tt[:-1]) / 2):

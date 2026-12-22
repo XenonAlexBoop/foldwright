@@ -11,14 +11,14 @@ for i in range(40):
     for k in range(1, rng.integers(5, 13)):
         p = int(rng.integers(0, k)); a, l = rng.uniform(0, math.tau), rng.uniform(.8, 3)
         nodes[k] = (nodes[p][0] + l * math.cos(a), nodes[p][1] + l * math.sin(a), 0); edges.append((p, k))
-    try: t = engine.build_tree(nodes, edges)
+    try: t, s = symmetry.balance(lambda j: engine.build_tree(nodes, edges, join=j))
     except engine.FigureError: continue
-    s = symmetry.find(t); t = symmetry.arrange(t, s) if s else t
+    t = symmetry.arrange(t, s) if s else t
     par = [t.leaves.index(s.twin[l]) for l in t.leaves] if s else None
     for ax in (("diagonal", "book") if s else (None,)):
         t0 = time.time(); r = grid.layouts(t, 8, par, ax)
         if not r: none += 1; continue
-        try: g = grid.GridPattern(t, r[0], r[1], 8, ax, par).settle()
+        try: g = grid.GridPattern(t, r[0], r[1], 8, ax, par, 1 + i % 4).settle()
         except engine.FigureError as e: bad += 1; print("refused:", e); continue
         stretch, wrong = g.check(); done += 1; slow = max(slow, time.time() - t0)
         if stretch or wrong: bad += 1; print("WRONG", i, ax, stretch, wrong)

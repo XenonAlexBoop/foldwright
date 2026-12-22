@@ -4,6 +4,10 @@ Draw a stick figure or a shape. Foldwright works out how to fold a sheet of pape
 
 [![Download for Windows](docs/download-button.svg)](https://github.com/XenonAlexBoop/foldwright/releases/latest/download/Foldwright.exe)
 
+**Mac:** [M1 or newer](https://github.com/XenonAlexBoop/foldwright/releases/latest/download/Foldwright-Mac-AppleSilicon.zip) · [Intel](https://github.com/XenonAlexBoop/foldwright/releases/latest/download/Foldwright-Mac-Intel.zip)  **Linux:** [64-bit PC](https://github.com/XenonAlexBoop/foldwright/releases/latest/download/Foldwright-Linux.tar.gz)
+
+Python is not needed. Everything is inside the download.
+
 **[Start it](#start-it)** · **[Use it](#use-it)** · **[How it works](#the-idea-behind-it)** · **[Limits](#limits)** · **[Example tutorial (PDF)](docs/example-tutorial.pdf)** · **[All versions](https://github.com/XenonAlexBoop/foldwright/releases)**
 
 ![The options page](docs/img/step-choose.png)
@@ -16,16 +20,19 @@ Draw a stick figure or a shape. Foldwright works out how to fold a sheet of pape
 
 ### Windows
 
-Download `Foldwright.exe` with the button above and double-click it (about 80 MB, nothing to install). Windows may warn you because the app has no paid signature. If you trust the source, choose *More info*, then *Run anyway*.
+For 64-bit Windows 10 or 11. Download `Foldwright.exe` with the button above and double-click it. The first start can take a few seconds. Windows may warn you because the app has no paid signature. If you trust the source, choose *More info*, then *Run anyway*.
 
-### Mac, Linux, or from source
+### Mac
 
-You need [Python 3.10 or newer](https://www.python.org/downloads/). [Download the source](https://github.com/XenonAlexBoop/foldwright/archive/refs/heads/main.zip) and unzip it.
+Unzip the download and open Foldwright. The Mac will block it the first time, because the app has no paid signature. If you trust the source, go to *System Settings > Privacy & Security* and choose *Open Anyway*.
 
-- **Mac / Linux:** run `sh start-mac-linux.sh` in the folder
-- **Windows:** double-click `start-windows.bat` (tick "Add python.exe to PATH" when installing Python)
+### Linux
 
-The first start downloads what it needs. After that it works offline.
+For 64-bit Intel/AMD PCs with Ubuntu 22.04 or a system of similar age or newer. Unpack it and run `./Foldwright`. If it reports a missing `xcb` library, install `libxcb-cursor0`.
+
+### From source
+
+With [Python 3.10 or newer](https://www.python.org/downloads/), [download the source](https://github.com/XenonAlexBoop/foldwright/archive/refs/heads/main.zip) and run `start-windows.bat`, or `sh start-mac-linux.sh`.
 
 ## Use it
 

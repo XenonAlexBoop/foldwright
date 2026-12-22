@@ -1,0 +1,39 @@
+name: Build and release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pyinstaller
+      - name: Check the folding maths
+        run: |
+          python tests/test_engine.py
+          python tests/test_directions.py
+      - name: Build Foldwright.exe
+        run: pyinstaller --noconfirm --onefile --windowed --name Foldwright --icon foldwright/icon.ico --add-data "foldwright/icon.png;foldwright" run.py
+      - name: Run the finished program once
+        shell: pwsh
+        run: |
+          $p = Start-Process dist/Foldwright.exe -ArgumentList "--self-test","selftest" -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "The program did not finish" }
+          Get-Content selftest/ok.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: selftest
+          path: selftest
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME dist/Foldwright.exe --title "Foldwright $env:GITHUB_REF_NAME" --generate-notes

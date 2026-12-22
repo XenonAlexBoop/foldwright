@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QKeySequence, QPainter, QPalette, QPixmap, QPolygonF, QShortcut
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPalette, QPixmap, QPolygonF, QShortcut
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame,
                                QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMenu,
                                QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QStackedWidget,
@@ -882,12 +882,31 @@ def make_app():
                     (QPalette.HighlightedText, WHITE)):
         pal.setColor(role, c)
     app.setPalette(pal)
+    app.setWindowIcon(QIcon(str(Path(__file__).with_name("icon.png"))))
     app.setStyleSheet(STYLE)
     return app
+
+
+def self_test(app, w, folder):
+    """Used by the build: run an example end to end and save what the window shows."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    w.canvas.figure = copy.deepcopy(FIGURES["Person"])
+    w._drawing_changed()
+    app.processEvents()
+    w.grab().save(str(folder / "draw.png"))
+    w._found(find_plans(dict(mode="stick", figure=w.canvas.figure, paper=(20, 20), trim=False)))
+    app.processEvents()
+    w.grab().save(str(folder / "choose.png"))
+    draw.save_tutorial(folder / "tutorial.pdf", w.plan)
+    (folder / "ok.txt").write_text(f"{len(w.plans)} options, {len(w.plan.steps)} steps", "utf-8")
 
 
 def main():
     app = make_app()
     w = Window()
     w.show()
+    if len(sys.argv) == 3 and sys.argv[1] == "--self-test":
+        self_test(app, w, sys.argv[2])
+        return
     sys.exit(app.exec())

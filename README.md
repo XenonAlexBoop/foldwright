@@ -2,18 +2,28 @@
 
 Draw a stick figure or a shape. Foldwright works out how to fold a sheet of paper into those proportions and teaches you the folds.
 
-![The options page](docs/screenshot.png)
+[![Download for Windows](docs/download-button.svg)](https://github.com/XenonAlexBoop/foldwright/releases/latest/download/Foldwright.exe)
 
-See an [example tutorial](docs/example-tutorial.pdf) it generated from a hand-drawn person.
+**[Website](https://xenonalexboop.github.io/foldwright/)** · [Mac and Linux](#mac-linux-or-from-source) · [Example tutorial (PDF)](docs/example-tutorial.pdf) · [All versions](https://github.com/XenonAlexBoop/foldwright/releases)
+
+![The options page](docs/img/step-choose.png)
+
+| Your drawing | Crease pattern | Finished pose |
+|---|---|---|
+| ![Stick figure of a person](docs/img/person-draw.png) | ![Crease pattern](docs/img/person-pattern.png) | ![Folded figure](docs/img/person-pose.png) |
 
 ## Start it
 
-You need Python 3.10 or newer from https://www.python.org/downloads/ (on Windows, tick "Add python.exe to PATH" while installing).
+**Windows:** download `Foldwright.exe` with the button above and double-click it. Windows may warn you because the app has no paid signature. If you trust the source, choose *More info*, then *Run anyway*.
 
-- **Windows:** download and unzip the project, then double-click `start-windows.bat`
-- **Mac / Linux:** open a terminal in the folder and run `sh start-mac-linux.sh`
+### Mac, Linux, or from source
 
-The first start downloads what it needs, so it takes a few minutes and an internet connection. After that it works offline.
+You need [Python 3.10 or newer](https://www.python.org/downloads/). [Download the source](https://github.com/XenonAlexBoop/foldwright/archive/refs/heads/main.zip) and unzip it.
+
+- **Mac / Linux:** run `sh start-mac-linux.sh` in the folder
+- **Windows:** double-click `start-windows.bat` (tick "Add python.exe to PATH" when installing Python)
+
+The first start downloads what it needs. After that it works offline.
 
 ## Use it
 

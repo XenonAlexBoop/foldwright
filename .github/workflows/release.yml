@@ -1,4 +1,5 @@
 # To publish a new version, change the number in the VERSION file.
+# Builds one self-contained program per system: Python and every library are inside.
 name: Build and release
 
 on:
@@ -10,34 +11,90 @@ permissions:
   contents: write
 
 jobs:
-  windows:
-    runs-on: windows-latest
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: windows-latest, file: Foldwright.exe }
+          - { os: macos-latest, file: Foldwright-Mac-AppleSilicon.zip }
+          - { os: macos-15-intel, file: Foldwright-Mac-Intel.zip }
+          - { os: ubuntu-22.04, file: Foldwright-Linux.tar.gz }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -r requirements.txt pyinstaller
-      - name: Check the folding maths
+      - name: Linux display libraries
+        if: runner.os == 'Linux'
         run: |
-          python tests/test_engine.py
-          python tests/test_directions.py
-      - name: Build Foldwright.exe
+          sudo apt-get update
+          sudo apt-get install -y xvfb libegl1 libgl1 libdbus-1-3 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1
+      - run: pip install -r requirements.txt pyinstaller pillow
+      - name: Check the folding maths
+        run: python tests/test_engine.py && python tests/test_directions.py
+        shell: bash
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
         run: pyinstaller --noconfirm --onefile --windowed --name Foldwright --icon foldwright/icon.ico --add-data "foldwright/icon.png;foldwright" run.py
-      - name: Run the finished program once
+      - name: Run it with no Python in reach (Windows)
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $p = Start-Process dist/Foldwright.exe -ArgumentList "--self-test","selftest" -PassThru
+          $dir = "$env:RUNNER_TEMP\clean"; mkdir $dir | Out-Null
+          copy dist/Foldwright.exe $dir
+          $env:PATH = "C:\Windows\System32;C:\Windows"
+          Get-ChildItem env: | Where-Object Name -match "python" | ForEach-Object { Remove-Item "env:$($_.Name)" }
+          if (Get-Command python -ErrorAction SilentlyContinue) { throw "Python is still reachable" }
+          $p = Start-Process "$dir\Foldwright.exe" -WorkingDirectory $dir -ArgumentList "--self-test","selftest" -PassThru
           if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "The program did not finish" }
-          Get-Content selftest/ok.txt
+          Get-Content "$dir\selftest\ok.txt" -ErrorAction Stop
+
+      - name: Build (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          pyinstaller --noconfirm --windowed --name Foldwright --icon foldwright/icon.png --add-data "foldwright/icon.png:foldwright" run.py
+          ditto -c -k --keepParent dist/Foldwright.app ${{ matrix.file }}
+      - name: Run it with no Python in reach (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir "$RUNNER_TEMP/clean" && ditto -x -k ${{ matrix.file }} "$RUNNER_TEMP/clean" && cd "$RUNNER_TEMP/clean"
+          perl -e 'alarm 120; exec @ARGV' env -i HOME="$HOME" PATH=/usr/bin:/bin Foldwright.app/Contents/MacOS/Foldwright --self-test selftest
+          cat selftest/ok.txt
+
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          pyinstaller --noconfirm --onefile --name Foldwright --add-data "foldwright/icon.png:foldwright" run.py
+          tar -czf ${{ matrix.file }} -C dist Foldwright
+      - name: Run it with no Python in reach (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir "$RUNNER_TEMP/clean" && tar -xzf ${{ matrix.file }} -C "$RUNNER_TEMP/clean" && cd "$RUNNER_TEMP/clean"
+          timeout 120 xvfb-run -a env -u LD_LIBRARY_PATH -u pythonLocation -u Python_ROOT_DIR PATH=/usr/bin:/bin ./Foldwright --self-test selftest
+          cat selftest/ok.txt
+
+      - name: Collect (Windows)
+        if: runner.os == 'Windows'
+        run: copy dist/Foldwright.exe .
       - uses: actions/upload-artifact@v4
         with:
-          name: selftest
-          path: selftest
-      - name: Publish the release
-        shell: pwsh
-        env:
+          name: ${{ matrix.file }}
+          path: ${{ matrix.file }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $v = "v" + (Get-Content VERSION).Trim()
-          gh release create $v dist/Foldwright.exe --target $env:GITHUB_SHA --title "Foldwright $v" --notes "Download **Foldwright.exe** below and double-click it. Nothing else to install."
+          v="v$(tr -d '[:space:]' < VERSION)"
+          gh release create "$v" files/* --target "$GITHUB_SHA" --title "Foldwright $v" --notes "**Windows:** Foldwright.exe. **Mac:** AppleSilicon for M1 or newer, Intel for older Macs. **Linux:** Foldwright-Linux.tar.gz. Python is not needed."

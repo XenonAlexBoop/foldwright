@@ -4,7 +4,7 @@ name: Build and release
 
 on:
   push:
-    branches: [main]
+    branches: [main, check-close]
     paths: [VERSION]
 
 permissions:
@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, file: Foldwright.exe }
+          - { os: windows-latest, file: Foldwright-Setup.exe }
           - { os: macos-15, file: Foldwright-Mac-AppleSilicon.zip }
           - { os: macos-15-intel, file: Foldwright-Mac-Intel.zip }
           - { os: ubuntu-22.04, file: Foldwright-Linux.tar.gz }
@@ -37,21 +37,20 @@ jobs:
         run: python tests/test_grid.py && python tests/test_layers.py
         shell: bash
 
-      - name: Build (Windows)
-        if: runner.os == 'Windows'
-        run: pyinstaller --noconfirm --onefile --windowed --name Foldwright --collect-all pysat --icon foldwright/icon.ico --add-data "foldwright/icon.png;foldwright" run.py
-      - name: Run it with no Python in reach (Windows)
+      - name: Build the program and its installer (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $dir = "$env:RUNNER_TEMP\clean"; mkdir $dir | Out-Null
-          copy dist/Foldwright.exe $dir
-          $env:PATH = "C:\Windows\System32;C:\Windows"
-          Get-ChildItem env: | Where-Object Name -match "python" | ForEach-Object { Remove-Item "env:$($_.Name)" }
-          if (Get-Command python -ErrorAction SilentlyContinue) { throw "Python is still reachable" }
-          $p = Start-Process "$dir\Foldwright.exe" -WorkingDirectory $dir -ArgumentList "--self-test","selftest" -PassThru
-          if (-not $p.WaitForExit(240000)) { $p.Kill(); throw "The program did not finish" }
-          Get-Content "$dir\selftest\ok.txt" -ErrorAction Stop
+          pyinstaller --noconfirm --onedir --windowed --name Foldwright --collect-all pysat --icon foldwright/icon.ico --add-data "foldwright/icon.png;foldwright" run.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y | Out-Null }
+          & $iscc "/DVersion=$((Get-Content VERSION).Trim())" packaging/windows.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Install, run, close, upgrade and uninstall it (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tests/windows_installer.ps1
 
       - name: Build (Mac)
         if: runner.os == 'macOS'
@@ -79,7 +78,7 @@ jobs:
 
       - name: Collect (Windows)
         if: runner.os == 'Windows'
-        run: copy dist/Foldwright.exe .
+        run: copy installer/Foldwright-Setup.exe .
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.file }}
@@ -87,7 +86,7 @@ jobs:
 
   release:
     needs: build
-    if: ${{ always() }}             # one stuck system must not hold back the others
+    if: ${{ always() && github.ref == 'refs/heads/main' }}             # one stuck system must not hold back the others
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -98,6 +97,6 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          test -f files/Foldwright.exe
+          test -f files/Foldwright-Setup.exe
           v="v$(tr -d '[:space:]' < VERSION)"
-          gh release create "$v" files/* --target "$GITHUB_SHA" --title "Foldwright $v" --notes "**Windows:** Foldwright.exe. **Mac:** AppleSilicon for M1 or newer, Intel for older Macs. **Linux:** Foldwright-Linux.tar.gz. Python is not needed."
+          gh release create "$v" files/* --target "$GITHUB_SHA" --title "Foldwright $v" --notes "**Windows:** Foldwright-Setup.exe installs it, no administrator needed. **Mac:** AppleSilicon for M1 or newer, Intel for older Macs. **Linux:** Foldwright-Linux.tar.gz. Python is not needed."

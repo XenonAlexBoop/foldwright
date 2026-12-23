@@ -1224,6 +1224,9 @@ def self_test(app, w, folder):
 
 
 def main():
+    if sys.platform == "win32":                         # lets the uninstaller see that the program is open
+        import ctypes
+        main.mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "FoldwrightIsRunning")
     app = make_app()
     w = Window()
     w.show()

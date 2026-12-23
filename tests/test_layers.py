@@ -118,7 +118,8 @@ if __name__ == "__main__":
     jobs = [(k, dict(mode="stick", figure=f, stout=.5)) for k, f in FIGURES.items()]
     jobs += [(k, dict(mode="shape", outlines=SHAPES[k], detail=1.0)) for k in ("Shark", "Wolf")]
     for name, job in jobs:
-        for level, t, M in tree_levels(read_drawing(job))[:3]:
+        src = read_drawing(job)
+        for t, M in [(next(x[1]()), x[2]) for G in (16, 32) for x in tree_levels(src, True, G)]:
             if M == 16 and len(t.leaves) > 7:
                 continue
             s = t.symmetry

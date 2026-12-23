@@ -15,11 +15,16 @@ class Model:
     the figure with only the first `done` moves made; the rest of the limbs stay straight.
     """
 
-    def __init__(self, g, thick=None):
+    def __init__(self, g, thick=None, drawn=None):
         self.g, t = g, g.tree
         self.have = [g.widths(k).astype(float) for k in range(len(t.limbs))]
         self.want = thick or [np.ones_like(h) for h in self.have]
         self.tree = t
+        # tips that came out longer than drawn, because the grid has no shorter ones: {limb: length to keep, in squares}
+        self.short = {}
+        for k, e in enumerate(t.limbs):
+            if drawn is not None and 1 in (len(t.adj[e.u]), len(t.adj[e.v])) and 2 * g.lengths[k] > max(1.3 * drawn[k], drawn[k] + .5):
+                self.short[k] = max(.6, float(drawn[k]))
         sym = t.symmetry
         self.spine = spine = sym.spine if sym else []
         self.on = on = set(spine)
@@ -30,6 +35,7 @@ class Model:
         # start from the thickest part of the body
         self.root = max((n for n in t.adj if len(t.adj[n]) > 2),
                         key=lambda n: (n in on, max([self.cells[k] for v, k in t.adj[n] if k in self.core] or [0]), len(t.adj[n])))
+        self.flip = None
         self._segments()
         self._side()
         self._moves()
@@ -128,7 +134,6 @@ class Model:
 
     def paths(self, done):
         """Polylines per limb with the first `done` moves made: {limb: (points, tip end?)}."""
-        made = {q for m in self.moves[:done] for q in m["keys"]}
         pend = {q for m in self.moves[done:] for q in m["keys"]}
         at, ang, out = {self.root: np.zeros(2)}, {self.root: self.base}, {}
         for n, v, k, par in self.walk:
@@ -148,84 +153,120 @@ class Model:
             w = np.r_[w[0], (w[:-2] + 2 * w[1:-1] + w[2:]) / 4, w[-1]]
         return np.maximum(w, .06)
 
-    def facets(self, done=None, slim=True):
-        """([(corners 4x3, limb, outward normal)], {tip: position})."""
-        done = len(self.moves) if done is None else done
-        t = self.tree
-        paths, at = self.paths(done)
-        out = []
-        sign, depth = {self.root: 0}, {self.root: 0.0}
-        first = {}
-        for n, a, b in (t.symmetry.pairs if t.symmetry else []):
-            first[n, a], first[n, b] = 1, -1
-        low = {n: p[1] for n, p in at.items()}
-        for n, a, b in (t.symmetry.pairs if t.symmetry else []):
-            if low.get(a, 0) > low.get(b, 0):           # the twin drawn lower is the nearer one
-                first[n, a], first[n, b] = -1, 1
-        wide = {}
-        for k, e in enumerate(t.limbs):
-            w = self.width(k, slim)
-            if e.u in self.on and e.v in self.on:
-                wide[e.u], wide[e.v] = max(wide.get(e.u, 0), w[0]), max(wide.get(e.v, 0), w[-1])
-        for n, v, k, par in self.walk:
-            s = sign[n] or (first.get((n, v), 0) if self.side_view else 0)
-            sign[v] = s
-            z0 = depth[n] if sign[n] or not s else s * (.12 + .2 * wide.get(n, 1))
-            depth[v] = z0 + s * .1 * self.cells[k]
-            if n in self.on and v in self.on:
-                continue
-            w = self.width(k, slim)
-            w = w if t.limbs[k].u == n else w[::-1]
-            if len(t.adj[v]) == 1:
-                w = np.r_[w[:-1], .05]
-            self._strip(out, [k], [paths[k]], z0, depth[v], np.linspace(0, 1, len(w)), w)
-        if len(self.spine) > 1:
-            ks = [t.limb_between(a, b) for a, b in zip(self.spine, self.spine[1:])]
-            chain = [paths[k] if np.allclose(paths[k][0], at[a]) else paths[k][::-1] for k, a in zip(ks, self.spine)]
-            w = []
-            for k, a, b in zip(ks, self.spine, self.spine[1:]):
-                q = self.width(k, slim)
-                q = (q if t.limbs[k].u == a else q[::-1]).copy()
-                q[0], q[-1] = [.05 if len(t.adj[n]) == 1 else wide[n] for n in (a, b)]
-                w += list(q[1:] if w else q)
-            self._strip(out, ks, chain, 0.0, 0.0, np.linspace(0, 1, len(w)), w)
-        return out, {n: np.array([*at[n], depth[n]]) for n in t.leaves}
-
-    def _strip(self, out, ks, paths, z0, z1, stops, widths):
-        P = np.vstack([paths[0]] + [q[1:] for q in paths[1:]])
-        ends = np.cumsum([np.linalg.norm(np.diff(q, axis=0), axis=1).sum() for q in paths])
+    def _frame(self, k, P, up):
+        """Arc length, points and side directions along limb k; side directions lean towards `up`."""
         d = np.diff(P, axis=0)
         L = np.linalg.norm(d, axis=1)
         u = d / L[:, None]
         n = np.c_[-u[:, 1], u[:, 0]]
-        lead = n[int(np.argmax(L))]
-        if (lead[1] if abs(lead[1]) > .3 else -lead[0]) < 0:
+        if n[0] @ up < 0:
             n = -n
         joint = [n[0]]
         for a, b in zip(n, n[1:]):
             c = a + b
             q = np.linalg.norm(c)
-            joint.append(c / q / max(q / 2, .62) if q > .2 else a)
-        joint = np.array(joint + [n[-1]])
-        s = np.r_[0, np.cumsum(L)] / L.sum()
-        tt = np.unique(np.round(np.r_[s, stops, np.linspace(0, 1, 7 if len(ks) == 1 else 29)], 9))
-        rows = []
-        for t in tt:
-            c = np.array([np.interp(t, s, P[:, 0]), np.interp(t, s, P[:, 1])])
-            v = np.array([np.interp(t, s, joint[:, 0]), np.interp(t, s, joint[:, 1])])
-            w = float(np.interp(t, stops, widths))
-            z = z0 + (z1 - z0) * t
-            if self.side_view:
-                rows.append(np.array([[*(c + v * w / 2), z], [*(c - v * w / 2), z + .2 * w], [*(c - v * w / 2), z - .2 * w]]))
-            else:
-                rows.append(np.array([[*c, z + .3 * w], [*(c + v * w / 2), z], [*(c - v * w / 2), z]]))
-        for p, q, t in zip(rows, rows[1:], (tt[1:] + tt[:-1]) / 2):
-            k = ks[min(int(np.searchsorted(ends, t * ends[-1])), len(ks) - 1)]
-            inside = (p[1] + p[2] + q[1] + q[2]) / 4
-            for j in (1, 2):
-                f = np.array([p[0], q[0], q[j], p[j]])
-                m = np.cross(f[2] - f[0], f[3] - f[1])
-                size = np.linalg.norm(m)
-                if size > 1e-12:
-                    m = m / size
-                    out.append((f, k, -m if m @ (f.mean(0) - inside) < 0 else m))
+            joint.append(c / q / max(q / 2, .7) if q > .2 else a)
+        return np.r_[0, np.cumsum(L)], P, np.array(joint + [n[-1]])
+
+    def shape(self, done=None, slim=True):
+        """The posed paper, turned so that its front colour shows on the outside of the body."""
+        if self.flip is None:
+            best = []
+            for self.flip in (1, -1):
+                T, limb = self._shape(None, True)[:2]
+                n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])[:, 2]
+                z = T[:, :, 2].mean(1)
+                body = np.isin(limb, [k for k, e in enumerate(self.tree.limbs) if e.u in self.on and e.v in self.on])
+                best.append((float((n * np.sign(np.round(z, 4)))[body].sum()), self.flip))
+            self.flip = max(best)[1]
+        return self._shape(done, slim)
+
+    def _shape(self, done, slim):
+        """The folded paper itself, set in the drawn pose.
+
+        (corners of all grid triangles n x 3 x 3, limb of each, facet of each, {tip: position}).
+        Each point of the sheet lies on a limb, some way along it and some height up its pleats.
+        """
+        done = len(self.moves) if done is None else done
+        g, t = self.g, self.tree
+        paths, at = self.paths(done)
+        order = {}
+        for a, b in zip(self.spine, self.spine[1:]):
+            order[a, b] = order[b, a] = True
+        # which way is "up" for each limb: the back of the body, then whatever its parent does
+        run = at[self.spine[0]] - at[self.spine[-1]] if len(self.spine) > 1 else np.array([1.0, 0])
+        back = np.array([-run[1], run[0]])
+        if (back[1] if abs(back[1]) > .3 * np.linalg.norm(back) else -back[0]) < 0:
+            back = -back
+        lean, frame = {self.root: back}, {}
+        for n, v, k, par in self.walk:
+            frame[k] = self._frame(k, paths[k], lean[n])
+            lean[v] = frame[k][2][-1]
+        half = (lambda v: float(np.sign(v[1] - v[0]))) if g.axis == "diagonal" else (lambda v: float(np.sign(g.G / 2 - v[0]))) if g.axis else (lambda v: 0.0)
+        flip = self.flip
+        # near and far side of the body: a limb stays on the side its paper comes from
+        tip = {leaf: flip * half(2 * g.points[i]) for i, leaf in enumerate(t.leaves)}
+        side, deep = {self.root: 0}, {}
+
+        def own(v, n):
+            while len(t.adj[v]) > 1:
+                v, n = next((x, v) for x, _ in t.adj[v] if x != n)
+            return tip[v]
+        wide = max((self.width(k, slim).max() for k in range(len(t.limbs)) if self.on and {t.limbs[k].u, t.limbs[k].v} <= self.on), default=1.0)
+        for n, v, k, par in self.walk:
+            side[v] = side[n] or (own(v, n) if self.side_view and not (v in self.on and n in self.on) else 0)
+            deep[k] = side[v]
+        inner = {k: n for n, v, k, par in self.walk}
+        # twins are equal on the sheet, so either may take either pose: the one drawn lower goes in front
+        for n, a, b in (t.symmetry.pairs if t.symmetry and self.side_view else []):
+            low, high = (a, b) if t.pos[a][1] <= t.pos[b][1] else (b, a)
+            if side.get(low, 0) >= 0 or n not in self.on:
+                continue
+            stack = [(low, n)]
+            while stack:
+                v, u = stack.pop()
+                k = t.limb_between(u, v)
+                j = t.limb_between(self.twin[u], self.twin[v])
+                if self.cells[k] == self.cells[j]:
+                    frame[k], frame[j] = frame[j], frame[k]
+                stack += [(x, v) for x, _ in t.adj[v] if x != u]
+        ratio, stretch, slip = {}, {}, {}
+        for k, e in enumerate(t.limbs):
+            w = self.width(k, slim)
+            w = (w if e.u == inner[k] else w[::-1]).copy()
+            if slim and len(t.adj[e.v if e.u == inner[k] else e.u]) == 1:
+                w[-1] = .05                             # tips are narrowed to points
+            ratio[k] = w / np.maximum(self.have[k] if e.u == inner[k] else self.have[k][::-1], 1)
+            stretch[k] = min(1.0, self.short[k] / self.cells[k]) if slim and k in self.short else 1.0
+            slip[k] = w
+        spot = {}
+        for i in range(g.G + 1):
+            for j in range(g.G + 1):
+                k, p, q, s = g.spot(i, j)
+                full = self.cells[k]
+                node = p if s == 0 else q if s == full else None
+                if node is not None and len(t.adj[node]) > 1:       # at a joint the thicker, inner limb rules
+                    ks = [x for _, x in t.adj[node]]
+                    k = min(ks, key=lambda x: (not {t.limbs[x].u, t.limbs[x].v} <= self.on, side[t.limbs[x].u] != 0 and side[t.limbs[x].v] != 0,
+                                               t.limbs[x].v == node if inner[x] == t.limbs[x].u else t.limbs[x].u == node, x))
+                    s = 0 if inner[k] == node else self.cells[k]
+                elif p != inner[k]:
+                    s = full - s
+                arc, P, N = frame[k]
+                x = s * stretch[k]
+                c = np.array([np.interp(x, arc, P[:, 0]), np.interp(x, arc, P[:, 1])])
+                n = np.array([np.interp(x, arc, N[:, 0]), np.interp(x, arc, N[:, 1])])
+                r = float(ratio[k][s])
+                w = float(slip[k][s])
+                h = min(float(g.z[i, j]) * r, w)
+                f = half((i, j)) * flip
+                open_ = 1 - h / max(w, 1e-6)            # the pleats meet along the back and part at the belly
+                if deep[k]:
+                    z = deep[k] * (.16 * wide + .06 * x + .05 * open_)
+                else:
+                    z = f * open_ * (.17 if self.side_view else .1) * w
+                spot[i, j] = np.array([*(c + n * (h - w / 2)), z])
+        tris = np.array([[spot[v] for v in tri] for tri in g.tris])
+        limb = np.array([g.limb_of(q)[0] for q in range(len(g.tris))])
+        tips = {leaf: spot[tuple(int(c) * 2 for c in g.points[i])] for i, leaf in enumerate(t.leaves)}
+        return tris, limb, np.asarray(g.sheet_of), tips

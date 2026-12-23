@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import simulate
 from .model import Model
 from .shapes import fold_behind
 
@@ -109,7 +110,8 @@ class GridPlan(Plan):
             thick = []
             for row, h in zip(t.girth, (2 * int(q) for q in g.lengths)):
                 thick.append(np.interp(np.linspace(0, 1, h + 1), [a for a, _ in row], [b * scale * 2 for _, b in row]))
-        self.model = m = Model(g, thick)
+        drawn = np.array([e.length for e in t.limbs]) * scale
+        self.model = m = Model(g, thick, 2 * drawn)
         body = [k for k, e in enumerate(t.limbs) if e.u in m.on and e.v in m.on] or range(len(t.limbs))
         got = sum(float(np.minimum(m.have[k], m.want[k]).sum()) for k in body)
         self.stout = got / max(1e-9, sum(float(m.want[k].sum()) for k in body))
@@ -121,9 +123,10 @@ class GridPlan(Plan):
         self.creases = g.creases()
         self.diagonals = [c for c in g.creases(blind=True) if c[3] == "ridge"]
         self.region = [g.limb_of(k) for k in range(len(g.tris))]
-        drawn = np.array([e.length for e in t.limbs]) * scale
-        self.match = 1 - np.abs(g.lengths - drawn).sum() / max(g.lengths.sum(), drawn.sum())
-        pts = np.vstack([f[0] for f in self.model.facets()[0]])
+        kept = np.array([m.short.get(k, 2 * g.lengths[k]) / 2 for k in range(len(t.limbs))])
+        self.match = 1 - np.abs(kept - drawn).sum() / max(kept.sum(), drawn.sum())
+        self._shapes, self._frames = {}, None
+        pts = self.shape()[0].reshape(-1, 3)
         self.size = float(max(np.ptp(pts[:, 0]), np.ptp(pts[:, 1]))) * self.cell
         self.advice = 5 * math.ceil(self.G * 1.1 / 5)
         where = {"diagonal": "corner to corner", "book": "edge to edge", None: "none"}[self.axis]
@@ -131,11 +134,10 @@ class GridPlan(Plan):
         self.axis_name = where
         self.why = (f"Axis of symmetry: {where}. " if self.axis else "No axis of symmetry. ") + (
             f"Leaves out {len(t.dropped)} small tips." if t.dropped else "Every limb you drew."
-            if self.match > .7 else "Every limb you drew. Tiny tips come out larger than drawn.")
+            if self.match > .7 else "Every limb you drew, some longer or shorter than drawn.")
         hard = {8: "Easy", 16: "Medium", 32: "Hard"}[self.G]
         self.stats = [f"{self.G} × {self.G} grid", f"{len(self.creases)} creases", f"lengths {self.match * 100:.0f}%, thickness {self.stout * 100:.0f}% as drawn",
                       f"figure {self.size:.0f} cm", hard]
-        self._frames = None
         self.steps = self._steps()
 
     def tip(self, n):
@@ -143,8 +145,14 @@ class GridPlan(Plan):
 
     def frames(self):
         if self._frames is None:
-            self._frames = self.g.frames()
+            self._frames = simulate.fold(self.g)
         return self._frames
+
+    def shape(self, done=None, slim=True):
+        """The folded paper after `done` bends (kept, since drawing asks for it again and again)."""
+        if (done, slim) not in self._shapes:
+            self._shapes[done, slim] = self.model.shape(done, slim)
+        return self._shapes[done, slim]
 
     # -- naming limbs
     def limb_name(self, k):
@@ -297,6 +305,11 @@ class GridPlan(Plan):
         if thin:
             out.append(Step("Slim the limbs", "These flaps came out wider than you drew them. Fold their long edges inwards along the grid creases, the same on both sides:\n"
                             + "\n".join(thin) + "\nThe rest of the body keeps its full depth.", "finish", {"done": 0, "mark": marks}))
+        if self.model.short:
+            rows = {min(self.both(k)): f"•  {self.both_name(k)}: keep {self.model.short[k] * self.cell:.1f} cm, "
+                    f"fold {(2 * g.lengths[k] - self.model.short[k]) * self.cell:.1f} cm inside" for k in sorted(self.model.short, reverse=True)}
+            out.append(Step("Shorten the small tips", "The grid can't make tips this small, so they came out longer than you drew them. Open each one a little, "
+                            "push the end back inside itself and flatten:\n" + "\n".join(rows.values()), "finish", {"done": 0, "mark": sorted(self.model.short)}))
         turned = [self.tip(n) for n in t.leaves if n in self.flip]
         moves = self.model.moves
         for i, m in enumerate(moves):

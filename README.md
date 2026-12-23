@@ -51,8 +51,9 @@ With [Python 3.10 or newer](https://www.python.org/downloads/), [download the so
    - *Stick figure:* each stroke is a limb and a circle is a head. The *Body thickness* slider sets how chunky it gets.
    - *Shape:* draw the body, each leg, each fin and the tail as separate outlines. They may overlap. The app uses their real thickness.
 
-   The app marks the axis of symmetry and gives both limbs of a pair the same number. If it guessed wrong, pick the *Symmetry* tool and click a limb: pair it with another one, make a mirrored copy, or keep it on the axis. You can also choose the front and back colour of your paper.
-2. **Choose.** Compare the options, from a coarse grid to a fine one, each with the axis of symmetry corner to corner or edge to edge. Detailed options appear a little later, because every one is checked.
+   The app marks the axis of symmetry and gives both limbs of a pair the same number. If it guessed wrong, pick the *Symmetry* tool and drag a line along the body: that becomes the axis. Or click a limb to pair it with another one, make a mirrored copy, or keep it on the axis. You can also choose the front and back colour of your paper.
+   Under *Complexity* you decide how hard it gets. The app starts from what your paper allows (16 × 16 squares on a 20 cm sheet) and you can pick a coarser or finer grid. A slider sets how many limb ends to fold; the ones left out turn pale in your drawing.
+2. **Choose.** Compare the options: the axis of symmetry corner to corner or edge to edge, and a coarser grid with fewer folds when the figure fits on one.
 3. **Fold.** Fold the grid, add the diagonals, gather the limbs, then bend them into the pose one at a time. *Save or print* gives you a PDF tutorial, a full-size template to fold directly on, and a FOLD file for https://origamisimulator.org
 
 Start with the **Bird** example and its 8 × 8 grid.
@@ -72,10 +73,10 @@ For drawn shapes it first finds the centre lines of the shape and treats those a
 ## Limits
 
 - You get the *base* in the pose you drew: the right limbs in about the right lengths. Rounding and expression are up to you.
-- After the creases are made, the paper gathers together almost all at once. That is normal for this kind of model and is the hardest part. The animation of it is approximate.
-- A limb can't be shorter than two grid squares, so tiny details come out larger than drawn. The card shows how close the lengths and the thickness are to your drawing.
+- After the creases are made, the paper gathers together almost all at once. That is normal for this kind of model and is the hardest part. The animation of it is approximate: both ends are exact, but in between the paper may stretch a little or pass through itself.
+- A limb can't be shorter than two grid squares. Smaller tips come out too long, and a step of the tutorial folds the extra inside. The card shows how close the lengths and the thickness are to your drawing.
 - The maths ignores paper thickness. A 32 × 32 grid needs thin paper of about 35 cm or more. The maximum is 24 limb ends.
 
 ## Files
 
-`foldwright/engine.py` reading the drawing · `grid.py` placement and creases · `layers.py` stacking check · `shapes.py` outlines · `symmetry.py` axis and pairs · `parts.py` separate outlines and thickness · `model.py` finished figure · `figure.py` drawing · `tutorial.py` steps · `draw.py` pictures and PDFs · `update.py` updates · `app.py` window · `tests/` checks
+`foldwright/engine.py` reading the drawing · `grid.py` placement and creases · `layers.py` stacking check · `shapes.py` outlines · `symmetry.py` axis and pairs · `parts.py` separate outlines and thickness · `model.py` finished figure · `simulate.py` folding animation · `figure.py` drawing · `tutorial.py` steps · `draw.py` pictures and PDFs · `update.py` updates · `app.py` window · `tests/` checks

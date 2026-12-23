@@ -5,10 +5,8 @@ import numpy as np
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from foldwright import engine
-import foldwright.app as app
+
 from foldwright.app import find_plans
-_levels = app.tree_levels
-app.tree_levels = lambda *a: _levels(*a)[:2]      # the fine grids are covered by test_layers
 from foldwright.figure import Figure
 rng = np.random.default_rng(3); out = collections.Counter()
 import time

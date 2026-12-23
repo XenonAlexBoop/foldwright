@@ -425,11 +425,13 @@ class GridPattern:
         """Mountain or valley for every crease, taken from a stacking that really exists."""
         from .layers import Stack
         across = (lambda e: tuple(sorted((self.mirror(e[0]), self.mirror(e[1]))))) if self.axis else None
-        for e, mv in Stack(self).solve(across).items():
+        stack = Stack(self)
+        for e, mv in stack.solve(across).items():
             self.edges[e] = (mv, self.edges[e][1])
         for e, (mv, role) in self.edges.items():
             if mv == "?":
                 self.edges[e] = ("F", "none")
+        self.line, self.sheet_of, self.over = stack.X, stack.F, stack.over     # the flat stack itself
         return self
 
     def limb_of(self, k):

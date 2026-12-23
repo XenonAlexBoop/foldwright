@@ -106,10 +106,19 @@ class _Matcher:
         return out
 
 
-def find(t, pair=None, single=None, limit=0.14):
-    """Best axis of the tree, or None if no two limbs form a pair."""
+def find(t, pair=None, single=None, limit=0.14, line=None):
+    """Best axis of the tree, or None if no two limbs form a pair.
+
+    line: two points; the axis then runs between the joints or tips nearest to them.
+    """
     M, best = _Matcher(t, pair, single), None
     nodes = list(t.adj)
+    ends = None
+    if line:
+        ends = [min(nodes, key=lambda n: np.hypot(*np.subtract(t.pos[n], q))) for q in line]
+        if ends[0] == ends[1]:
+            return None
+        limit = 9.0
     parent = {}
     for s in nodes:
         parent[s], stack = {s: None}, [s]
@@ -121,9 +130,14 @@ def find(t, pair=None, single=None, limit=0.14):
                     stack.append(y)
     for i, s in enumerate(nodes):
         for e in nodes[i:]:
+            if ends and {s, e} != set(ends):
+                continue
             path = [e]
             while parent[s][path[-1]] is not None:
                 path.append(parent[s][path[-1]])
+            if ends:                                    # the person's axis beats an earlier pair
+                M.pair = {a: b for a, b in M.pair.items() if a not in path and b not in path}
+                M.memo, M.hang = {}, {}
             if any(n in M.pair for n in path):
                 continue
             cost = LONELY * t.total * sum(len(t.adj[n]) == 1 for n in {s, e})
@@ -155,7 +169,8 @@ def find(t, pair=None, single=None, limit=0.14):
                 best = (score, Symmetry(path, twin, off / t.total, pairs, alone))
     if best:
         best[1].score = best[0] / t.total
-        _extend(t, best[1])
+        if not ends:
+            _extend(t, best[1])
     return best[1] if best else None
 
 
@@ -183,7 +198,7 @@ def _extend(t, s):
                     s.pairs.append((a, k, s.twin[k]))
 
 
-def balance(build, pair=None, single=None):
+def balance(build, pair=None, single=None, line=None):
     """Tree with its symmetry, trying to bring junctions of a pair together.
 
     build(join) makes the tree.  Returns (tree, Symmetry or None).
@@ -195,12 +210,14 @@ def balance(build, pair=None, single=None):
             t = build(join) if join else first
         except FigureError:
             continue
-        s = find(t, pair, single)
+        s = find(t, pair, single, line=line)
         if s:
             lost = len(first.leaves) - len(t.leaves)
             score = s.score + 0.6 * join + 0.2 * lost
             if best is None or score < best[0] - 1e-9:
                 best = (score, t, s)
+    if line and not best:
+        raise FigureError("No limbs mirror each other across that axis. Drag it along the middle of the body, from one end to the other.")
     return (best[1], best[2]) if best else (first, None)
 
 

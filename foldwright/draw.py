@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 from PySide6.QtCore import QMarginsF, QPointF, QRectF, QSizeF, Qt
-from PySide6.QtGui import (QBrush, QColor, QFont, QPageLayout, QPageSize, QPainter, QPainterPath, QPdfWriter, QPen,
+from PySide6.QtGui import (QImage, QColor, QFont, QPageLayout, QPageSize, QPainter, QPainterPath, QPdfWriter, QPen,
                            QPolygonF)
 
 INK = QColor("#1E2740")
@@ -267,9 +267,122 @@ def layers(p, rect, plan, data, u=1.0, thumb=False):
                                   QPointF(c.x() + 5 * u, c.y() + 7 * u)]))
 
 
+FAST = False                    # draw quickly while something moves
+LIGHT = np.array([-.42, .62, .66])
+
+
+def paper(p, rect, tris, face, u=1.0, margin=42.0, white=(), dim=(), lines=True):
+    """Draw triangles as real paper with hidden surfaces removed.
+
+    tris: (n, 3, 3) already turned towards the viewer, counter-clockwise on the front.
+    face: facet number of each triangle; lines appear where facets meet.  white: facets that show the
+    other colour.  dim: triangles to fade.
+    Returns the Frame, for labels.
+    """
+    T = np.asarray(tris, float)
+    face = np.asarray(face)
+    lo, hi = T[:, :, :2].min((0, 1)), T[:, :, :2].max((0, 1))
+    fr = Frame(rect, lo, hi, margin * u)
+    dev = p.device().devicePixelRatioF() * max(abs(p.transform().m11()), .2)
+    q = 1.0 if FAST else max(1.0, min(4.0, 2 * dev))
+    W, H = max(2, int(rect.width() * q)), max(2, int(rect.height() * q))
+    a, b = fr(np.zeros(2)), fr(np.ones(2))
+    sx, sy = (b.x() - a.x()) * q, (b.y() - a.y()) * q
+    P = np.stack([(a.x() - rect.x()) * q + T[:, :, 0] * sx, (a.y() - rect.y()) * q + T[:, :, 1] * sy], 2)
+    n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+    size = np.linalg.norm(n, axis=1)
+    n = n / (size[:, None] + 1e-12)
+    span = float((hi - lo).max())
+    lift = np.where(n[:, 2] > 0, span * .012, 0.0) + face % 97 * span * 3e-5      # touching layers: the outer colour wins
+    Z = np.full((H, W), -1e9, np.float32)
+    I = np.full((H, W), -1, np.int32)
+    for k in np.flatnonzero(size > 1e-9):
+        (x0, y0), (x1, y1), (x2, y2) = P[k]
+        det = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+        if abs(det) < 1e-6:
+            continue
+        i0, i1 = max(0, int(min(x0, x1, x2))), min(W, int(max(x0, x1, x2)) + 2)
+        j0, j1 = max(0, int(min(y0, y1, y2))), min(H, int(max(y0, y1, y2)) + 2)
+        if i0 >= i1 or j0 >= j1:
+            continue
+        x = np.arange(i0, i1) + .5 - x0
+        y = (np.arange(j0, j1) + .5 - y0)[:, None]
+        l1 = (x * (y2 - y0) - y * (x2 - x0)) / det
+        l2 = (y * (x1 - x0) - x * (y1 - y0)) / det
+        e = -1e-3
+        z = T[k, 0, 2] + l1 * (T[k, 1, 2] - T[k, 0, 2]) + l2 * (T[k, 2, 2] - T[k, 0, 2]) + lift[k]
+        win = (l1 >= e) & (l2 >= e) & (l1 + l2 <= 1 - e) & (z > Z[j0:j1, i0:i1])
+        Z[j0:j1, i0:i1][win] = z[win]
+        I[j0:j1, i0:i1][win] = k
+    light = LIGHT / np.linalg.norm(LIGHT)
+    up = np.where(n[:, 2:3] < 0, -n, n)
+    glow = np.clip(up @ light, 0, 1)
+    shade = .64 + .42 * glow
+    col = np.zeros((len(T) + 1, 4), np.float32)
+    rgb = {s: np.array([PAPER[s].red(), PAPER[s].green(), PAPER[s].blue()], np.float32) for s in ("front", "back")}
+    for k in range(len(T)):
+        c = rgb["front" if (n[k, 2] > 0) != (face[k] in white) else "back"]
+        c = c * shade[k] if shade[k] <= 1 else c + (255 - c) * (shade[k] - 1)
+        col[k, :3] = c * .35 + 255 * .65 if k in dim else c
+        col[k, 3] = 255
+    img = col[I]
+    # soft shadow where one layer passes over another
+    s = max(1, int(round(3.0 * q * u)))
+    dark = np.zeros((H, W), np.float32)
+    for dx, dy in ((-s, 0), (0, -s), (-s, -s), (s, 0), (0, s)):
+        step_ = np.roll(Z, (-dy, -dx), (0, 1)) - Z
+        dark += np.clip(step_ / (span * .06), 0, 1) * (np.roll(I, (-dy, -dx), (0, 1)) >= 0)
+    img[:, :, :3] *= (1 - .16 * np.clip(dark, 0, 1.6) * (I >= 0))[:, :, None]
+    if lines:
+        F = np.where(I >= 0, np.append(face, -1)[I], -1)
+        edge, rim = np.zeros((H, W), bool), np.zeros((H, W), bool)
+        for ax in (0, 1):
+            G = np.roll(F, 1, ax)
+            Y = np.roll(Z, 1, ax)
+            edge |= F != G
+            rim |= (F != G) & (np.abs(Z - Y) > span * .02)
+        edge[0] = edge[:, 0] = rim[0] = rim[:, 0] = False
+        w = max(1, int(round(q * u * .75)))
+        for m, k in ((edge, .74), (rim, .42)):
+            for _ in range(w - 1 if m is edge else w):
+                m = m | np.roll(m, 1, 0) | np.roll(m, 1, 1)
+            hit = m & (I >= 0)
+            img[hit, :3] *= k
+            if m is not edge:
+                out = m & (I < 0)
+                img[out] = (70, 58, 40, 255)
+    buf = np.ascontiguousarray(img[:, :, [2, 1, 0, 3]].clip(0, 255).astype(np.uint8))
+    im = QImage(buf.data, W, H, 4 * W, QImage.Format_ARGB32).copy()
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    if q > dev:
+        im = im.scaled(int(W * dev / q), int(H * dev / q), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    p.drawImage(rect, im)
+    return fr
+
+
+def _labels(p, fr, rect, spots, u):
+    """Letters at the tips: spots is [(tip on screen, direction away from the paper, text)]."""
+    put = []
+    for at, d, text in spots:
+        base = math.atan2(d[1], d[0])
+        c = fr(at)
+        half = (5 + 3.7 * len(text)) * u
+        first = None
+        for far, turn in ((f, a) for f in (18, 31, 44, 57) for a in (0, .8, -.8, 1.5, -1.5)):
+            spot = QPointF(c.x() + math.cos(base + turn) * (far + (half - 9 * u) / u * abs(math.cos(base + turn))) * u, c.y() - math.sin(base + turn) * far * u)
+            first = first or spot
+            inside = rect.adjusted(half, 9 * u, -half, -9 * u).contains(spot)
+            if inside and all(abs(spot.x() - o.x()) > half + w + 3 * u or abs(spot.y() - o.y()) > 20 * u for o, w in put):
+                break
+        else:
+            spot = first
+        put.append((spot, half))
+        _chip(p, spot, text, u, INK, WHITE)
+
+
 def solid(p, rect, plan, t, spin=(-0.5, 0.95), u=1.0, labels=True):
     """The paper part-way through closing; t runs 0 (flat) to 1 (base)."""
-    g, frames = plan.g, plan.frames()
+    mesh, frames = plan.frames()
     x = min(max(t, 0), 1) * (len(frames) - 1)
     i = min(int(x), len(frames) - 2)
     P = frames[i] * (1 - (x - i)) + frames[i + 1] * (x - i)
@@ -277,96 +390,40 @@ def solid(p, rect, plan, t, spin=(-0.5, 0.95), u=1.0, labels=True):
     Rz = np.array([[math.cos(yaw), -math.sin(yaw), 0], [math.sin(yaw), math.cos(yaw), 0], [0, 0, 1]])
     Rx = np.array([[1, 0, 0], [0, math.cos(pitch), math.sin(pitch)], [0, -math.sin(pitch), math.cos(pitch)]])
     Q = (P - (P.max(0) + P.min(0)) / 2) @ Rz.T @ Rx.T       # x right, y up, z towards the viewer
-    lo, hi = Q[:, :2].min(0), Q[:, :2].max(0)
-    fr = Frame(rect, lo, hi, 42 * u)
-    ix = g.index
-    T = np.array([[ix[v] for v in tri] for tri in g.tris])
-    V = Q[T]
-    n = np.cross(V[:, 1] - V[:, 0], V[:, 2] - V[:, 0])
-    n = n / (np.linalg.norm(n, axis=1)[:, None] + 1e-12)
-    light = np.array([-.35, .5, .8]) / np.linalg.norm([-.35, .5, .8])
-    shade = .72 + .28 * np.abs(n @ light)
-    order = np.argsort(V[:, :, 2].mean(1) + np.where(n[:, 2] > 0, .1, 0))
-    front, back = PAPER["front"], PAPER["back"]
-    for k in order:
-        base, s = (front if n[k, 2] > 0 else back), shade[k]
-        col = QColor(int(base.red() * s), int(base.green() * s), int(base.blue() * s))
-        p.setPen(pen(col, .8 * u))
-        p.setBrush(col)
-        p.drawPolygon(QPolygonF([fr(q) for q in V[k]]))
-        tri = g.tris[k]
-        for a, b in zip(tri, tri[1:] + tri[:1]):
-            mv = g.edges[min(a, b), max(a, b)][0]
-            if mv == "F":
-                continue
-            c = QColor({"M": MOUNTAIN, "V": VALLEY, "B": INK}[mv])
-            c.setAlphaF(.75)
-            p.setPen(pen(c, (1.3 if mv == "B" else .8) * u))
-            p.drawLine(fr(Q[ix[a]]), fr(Q[ix[b]]))
+    fr = paper(p, rect, Q[np.array(mesh.tris)], mesh.face, u)
     if labels:
         mid = Q[:, :2].mean(0)
-        put = []
+        spots = []
         for i, leaf in enumerate(plan.tree.leaves):
-            q = Q[ix[tuple(int(c) * 2 for c in g.points[i])]]
-            d = q[:2] - mid
-            d = d / (np.linalg.norm(d) + 1e-9)
-            c = fr(q)
-            for far in (18, 31, 44, 57):
-                at = QPointF(c.x() + d[0] * far * u, c.y() - d[1] * far * u)
-                if all(abs(at.x() - o.x()) > 23 * u or abs(at.y() - o.y()) > 20 * u for o in put):
-                    break
-            put.append(at)
-            _chip(p, at, plan.letter[leaf], u, INK, WHITE)
+            q = Q[mesh.index[tuple(int(c) * 2 for c in plan.g.points[i])]][:2]
+            spots.append((q, q - mid, plan.letter[leaf]))
+        _labels(p, fr, rect, spots, u)
 
 
 FINISH_SPIN = (-0.32, 0.16)
 
 
 def finished(p, rect, plan, spin=FINISH_SPIN, u=1.0, thumb=False, labels=True, done=None, mark=None, slim=True):
-    """The posed figure in the chosen paper colours."""
-    facets, tips = plan.model.facets(done, slim)
-    pts = np.vstack([f[0] for f in facets])
-    centre = (pts.max(0) + pts.min(0)) / 2
+    """The folded paper in the pose of the drawing."""
+    T, limb, face, tips = plan.shape(done, slim)
+    centre = (T.max((0, 1)) + T.min((0, 1))) / 2
     yaw, pitch = spin
     Ry = np.array([[math.cos(yaw), 0, -math.sin(yaw)], [0, 1, 0], [math.sin(yaw), 0, math.cos(yaw)]])
     Rx = np.array([[1, 0, 0], [0, math.cos(pitch), -math.sin(pitch)], [0, math.sin(pitch), math.cos(pitch)]])
     R = Rx @ Ry
-    F = [((f - centre) @ R.T, k, R @ n) for f, k, n in facets]
-    allp = np.vstack([f[0] for f in F])[:, :2]
-    fr = Frame(rect, allp.min(0), allp.max(0), (8 if thumb else 46) * u)
-    light = np.array([-.4, .75, .55])
-    light = light / np.linalg.norm(light)
+    Q = (T - centre) @ R.T
     white = {plan.tree.limb_between(n, plan.tree.adj[n][0][0]) for n in plan.tree.leaves if n in plan.flip}
-    for V, k, n in sorted(F, key=lambda f: f[0][:, 2].mean()):
-        out = n[2] > 0
-        base = PAPER["front" if out != (k in white) else "back"]
-        dim = mark is not None and k not in mark
-        if dim:
-            base = tint(base, .7)
-        shade = 0.7 + 0.3 * abs(float(n @ light)) if out else 0.62
-        col = QColor(int(base.red() * shade), int(base.green() * shade), int(base.blue() * shade))
-        p.setPen(pen(col, .8 * u))
-        p.setBrush(col)
-        p.drawPolygon(fr.poly(V))
-        p.setPen(pen(SOFT if dim else _edge(base), (.8 if thumb else 1.3) * u))
-        p.drawLine(fr(V[0]), fr(V[1]))
-        p.drawLine(fr(V[2]), fr(V[3]))
+    swap = set(face[np.isin(limb, list(white))]) if white else ()
+    dim = np.flatnonzero(~np.isin(limb, list(mark))) if mark is not None else ()
+    fr = paper(p, rect, Q, face, u, 8 if thumb else 46, swap, set(dim.tolist()) if len(dim) else ())
     if thumb or not labels:
         return
-    placed = []
+    spots = []
     for n in plan.tree.leaves:
-        at = R @ (tips[n] - centre)
+        at = (R @ (tips[n] - centre))[:2]
         k = plan.tree.adj[n][0][1]
-        inner = np.mean([f.mean(0) for f, q, _ in F if q == k], axis=0)
-        d = at[:2] - inner[:2]
-        d = d / (np.linalg.norm(d) + 1e-9)
-        c = fr(at)
-        for far in (17, 30, 43, 56):                    # step outwards until the label has room
-            spot = QPointF(c.x() + d[0] * far * u, c.y() - d[1] * far * u)
-            if all(abs(spot.x() - o.x()) > 23 * u or abs(spot.y() - o.y()) > 20 * u for o in placed):
-                break
-        placed.append(spot)
-        _chip(p, spot, plan.tree.names.get(n) or plan.letter[n], u, INK, WHITE)
+        spots.append((at, at - Q[limb == k][:, :, :2].mean((0, 1)), plan.tree.names.get(n) or plan.letter[n]))
+    _labels(p, fr, rect, spots, u)
 
 
 def step(p, rect, plan, s, u=1.0, t=None, spin=None):

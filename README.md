@@ -2,7 +2,7 @@
 
 Draw a stick figure or a shape. Foldwright works out how to fold a sheet of paper into those proportions and teaches you the folds.
 
-[![Download for Windows](docs/download-button.svg)](https://github.com/XenonAlexBoop/foldwright/releases/latest/download/Foldwright.exe)
+[![Download for Windows](docs/download-button.svg)](https://github.com/XenonAlexBoop/foldwright/releases/latest/download/Foldwright-Setup.exe)
 
 **Mac:** [M1 or newer](https://github.com/XenonAlexBoop/foldwright/releases) (if the AppleSilicon file is missing, the Intel one works too) · [Intel](https://github.com/XenonAlexBoop/foldwright/releases/latest/download/Foldwright-Mac-Intel.zip)  **Linux:** [64-bit PC](https://github.com/XenonAlexBoop/foldwright/releases/latest/download/Foldwright-Linux.tar.gz)
 
@@ -21,7 +21,11 @@ Python is not needed. Everything is inside the download.
 
 ### Windows
 
-For 64-bit Windows 10 or 11. Download `Foldwright.exe` with the button above and double-click it. The first start can take a few seconds. Windows may warn you because the app has no paid signature. If you trust the source, choose *More info*, then *Run anyway*.
+For 64-bit Windows 10 or 11. Download `Foldwright-Setup.exe` with the button above and run it. It needs no administrator, adds Foldwright to the Start menu and the desktop, and can be removed from *Settings > Apps* like any other program. To update, just run the newer setup file.
+
+Windows may warn you because the app has no paid signature. If you trust the source, choose *More info*, then *Run anyway*.
+
+Had version 4.0 or older, a single `Foldwright.exe`? Close it and delete that file; the installed one replaces it.
 
 ### Mac
 

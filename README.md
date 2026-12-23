@@ -4,7 +4,7 @@ Draw a stick figure or a shape. Foldwright works out how to fold a sheet of pape
 
 [![Download for Windows](docs/download-button.svg)](https://github.com/XenonAlexBoop/foldwright/releases/latest/download/Foldwright.exe)
 
-**Mac:** [M1 or newer](https://github.com/XenonAlexBoop/foldwright/releases/latest/download/Foldwright-Mac-AppleSilicon.zip) · [Intel](https://github.com/XenonAlexBoop/foldwright/releases/latest/download/Foldwright-Mac-Intel.zip)  **Linux:** [64-bit PC](https://github.com/XenonAlexBoop/foldwright/releases/latest/download/Foldwright-Linux.tar.gz)
+**Mac:** [M1 or newer](https://github.com/XenonAlexBoop/foldwright/releases) (if the AppleSilicon file is missing, the Intel one works too) · [Intel](https://github.com/XenonAlexBoop/foldwright/releases/latest/download/Foldwright-Mac-Intel.zip)  **Linux:** [64-bit PC](https://github.com/XenonAlexBoop/foldwright/releases/latest/download/Foldwright-Linux.tar.gz)
 
 Python is not needed. Everything is inside the download.
 

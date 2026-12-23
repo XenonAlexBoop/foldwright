@@ -18,17 +18,17 @@ from .engine import FigureError
 def flat_line(g):
     """Limbs on one line: {node: position}, {(inner, outer): direction}."""
     t = g.tree
-    reach = lambda n, par: max((2 * int(g.lengths[k]) + reach(v, n) for v, k in t.adj[n] if v != par), default=0)
+    reach = lambda n, par: max((int(g.cells[k]) + reach(v, n) for v, k in t.adj[n] if v != par), default=0)
     at, way, stack = {g.root: 0}, {}, [(g.root, None, None)]
     while stack:
         n, par, d = stack.pop()
         kids = [v for v, _ in t.adj[n] if v != par]
         if d is None:                                   # longest limb one way, all others back
-            kids.sort(key=lambda v: -(2 * int(g.lengths[t.limb_between(n, v)]) + reach(v, n)))
+            kids.sort(key=lambda v: -(int(g.cells[t.limb_between(n, v)]) + reach(v, n)))
         for q, v in enumerate(kids):
             s = (1 if q == 0 else -1) if d is None else d
             way[n, v] = s
-            at[v] = at[n] + s * 2 * int(g.lengths[t.limb_between(n, v)])
+            at[v] = at[n] + s * int(g.cells[t.limb_between(n, v)])
             stack.append((v, n, s))
     return at, way
 

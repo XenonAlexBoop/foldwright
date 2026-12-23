@@ -23,13 +23,13 @@ class Model:
         # tips that came out longer than drawn, because the grid has no shorter ones: {limb: length to keep, in squares}
         self.short = {}
         for k, e in enumerate(t.limbs):
-            if drawn is not None and 1 in (len(t.adj[e.u]), len(t.adj[e.v])) and 2 * g.lengths[k] > max(1.3 * drawn[k], drawn[k] + .5):
+            if drawn is not None and 1 in (len(t.adj[e.u]), len(t.adj[e.v])) and g.cells[k] > max(1.3 * drawn[k], drawn[k] + .5):
                 self.short[k] = max(.6, float(drawn[k]))
         sym = t.symmetry
         self.spine = spine = sym.spine if sym else []
         self.on = on = set(spine)
         self.twin = sym.twin if sym else {}
-        self.cells = [2 * int(q) for q in g.lengths]
+        self.cells = [int(q) for q in g.cells]
         ks = [t.limb_between(a, b) for a, b in zip(spine, spine[1:])]
         self.core = {k for k in ks if len(t.adj[t.limbs[k].u]) > 1 and len(t.adj[t.limbs[k].v]) > 1}
         # start from the thickest part of the body
@@ -238,7 +238,7 @@ class Model:
         half = (lambda v: float(np.sign(v[1] - v[0]))) if g.axis == "diagonal" else (lambda v: float(np.sign(g.G / 2 - v[0]))) if g.axis else (lambda v: 0.0)
         flip = self.flip
         # near and far side of the body: a limb stays on the side its paper comes from
-        tip = {leaf: flip * half(2 * g.points[i]) for i, leaf in enumerate(t.leaves)}
+        tip = {leaf: flip * half(g.points[i]) for i, leaf in enumerate(t.leaves)}
         side, deep = {self.root: 0}, {}
 
         def own(v, n):
@@ -296,7 +296,7 @@ class Model:
             self._where = dict(flip=flip, K=np.array(K), S=np.array(S), z=np.array([g.z[v] for v in V], float),
                                f=np.array([half(v) * flip for v in V]), tris=np.array([[ix[v] for v in tri] for tri in g.tris]),
                                limb=np.array([g.limb_of(q)[0] for q in range(len(g.tris))]),
-                               tips={leaf: ix[tuple(int(c) * 2 for c in g.points[i])] for i, leaf in enumerate(t.leaves)})
+                               tips={leaf: ix[tuple(int(c) for c in g.points[i])] for i, leaf in enumerate(t.leaves)})
         W = self._where
         X = np.zeros((len(W["K"]), 3))
         core = {k for k, e in enumerate(t.limbs) if e.u in self.on and e.v in self.on}

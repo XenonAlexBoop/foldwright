@@ -37,6 +37,9 @@ jobs:
       - name: Check the folding maths
         run: python tests/test_grid.py && python tests/test_layers.py
         shell: bash
+      - name: Check that it recognises limbs
+        if: runner.os == 'Windows'
+        run: python tests/test_subjects.py
 
       - name: Build the program and its installer (Windows)
         if: runner.os == 'Windows'

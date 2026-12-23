@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDial
 from . import draw, engine, grid, parts, roles, shapes, symmetry, update
 from .draw import COLOUR, GROUND, INK, LINE, SOFT, WHITE, pen
 from .figure import FIGURES, SHAPES, Figure
+from .subjects import SUBJECTS
 from .tutorial import GridPlan, OutlinePlan
 
 STYLE = """
@@ -914,26 +915,28 @@ def candidates(t, M, axis, drawn=None, coarse_ok=True, seeds=None):
     s = t.symmetry
     partner = [t.leaves.index(s.twin[n]) for n in t.leaves] if s else None
     drawn = np.array([e.length for e in t.limbs]) if drawn is None else drawn
+    goal = grid.level_goal(t)
     on = set(s.spine) if s else set()
     body = [k for k, e in enumerate(t.limbs) if e.u in on and e.v in on] or list(range(len(t.limbs)))
     want = np.array([max(w for _, w in t.girth[k]) for k in body])
     out, problem = [], None
-    for points, lengths, scale in grid.layouts(t, M, partner, axis, seeds=seeds):
-        off = np.abs(lengths - drawn * scale).sum() / lengths.sum()
+    for points, lengths, scale in grid.layouts(t, M, partner, axis, seeds=seeds, goal=goal):
+        off = np.abs(lengths - drawn * scale * 2).sum() / lengths.sum()
         if not coarse_ok and off > .3:
             continue                                    # too coarse to look like the drawing
-        fit = min(max(1, int(np.ceil(want.max() * scale * 2 - .25))), M)     # pleats as deep as the drawn body
+        deepest = max(want.max(), *(max(w for _, w in t.girth[k]) for k in range(len(t.limbs))))
+        fit = min(max(1, int(np.ceil(deepest * scale * 2 - .25))), M)    # pleats as deep as the thickest limb
         for deep in sorted({fit, min(M, fit + 1), min(M, fit + 2)}):    # deeper ones mean fewer creases and some slimming later
             try:
                 g = grid.GridPattern(t, points, lengths, M, axis, partner, deep)
             except engine.FigureError as e:
                 problem = e
                 continue
-            goal = want * scale * 2 if s else np.ones(1)
+            full = want * scale * 2 if s else np.ones(1)
             got = np.array([g.widths(k).max() for k in body]) if s else np.ones(1)
-            thin = 1 - float(np.minimum(got, goal).sum() / goal.sum())
+            thin = 1 - float(np.minimum(got, full).sum() / full.sum())
             work = sum(mv == "?" for mv, _ in g.edges.values()) / (4 * M * M)
-            out.append((work + 2 * off + 1.5 * thin - 1.2 * scale / max(1e-9, M / t.D.max()) + .05 * (deep - fit), len(out), g, scale))
+            out.append((work + .006 * g.folds() + grid._unlike(lengths, goal, t, M) + 1.5 * thin + .05 * (deep - fit), len(out), g, scale))
     if problem and not out:
         raise problem
     return [(q[0], q[2], q[3]) for q in sorted(out, key=lambda q: q[:2])]
@@ -942,14 +945,25 @@ def candidates(t, M, axis, drawn=None, coarse_ok=True, seeds=None):
 def one_plan(job, t, M, axis, level, asked, flip):
     """The fold of one tree on one grid with one axis, or None if it doesn't fit."""
     problem = None
-    for _, g, scale in candidates(t, M, axis, coarse_ok=M > 4 or asked):
+    for score, g, scale in candidates(t, M, axis, coarse_ok=M > 4 or asked):
         try:
-            return GridPlan(g.settle(), scale, job["paper"], level, flip, job.get("one_colour", False))
+            plan = GridPlan(g.settle(), scale, job["paper"], level, flip, job.get("one_colour", False))
+            plan.score = score - (.15 if axis == usual_axis(t) else 0)
+            return plan
         except engine.FigureError as e:
             problem = e
     if problem:
         raise problem
     return None
+
+
+def usual_axis(t):
+    """The way designers mostly lay out this kind of subject.
+
+    Counted on published crease patterns with an axis of symmetry: four-legged animals and birds lie
+    along the diagonal of the square, insects, crabs, butterflies and people along its middle.
+    """
+    return {"animal": "diagonal", "bird": "diagonal", "insect": "book", "person": "book"}.get(getattr(t, "kind", None)) if t.symmetry else None
 
 
 def easier_plan(job, say=lambda text: None, stop=lambda: False, patience=75.0, beat=None):
@@ -979,7 +993,7 @@ def easier_plan(job, say=lambda text: None, stop=lambda: False, patience=75.0, b
             continue
         for score, g, scale in got[:1]:
             tried += 1
-            key = (axes[i % len(axes)], g.points.tobytes(), g.lengths.tobytes())
+            key = (axes[i % len(axes)], g.points.tobytes(), g.cells.tobytes())
             if key not in seen:
                 seen.add(key)
                 work = sum(mv == "?" for mv, _ in g.edges.values()) / (4 * M * M)
@@ -1040,7 +1054,7 @@ def find_plans(job, progress=None, found=None):
         axes = {"diagonal": ("diagonal",), "book": ("book",)}.get(job.get("axis"), ("diagonal", "book"))
         for i, (level, trees, M, asked) in enumerate(levels):
             for k, t in enumerate(trees()):
-                before = len(plans)
+                made = []
                 s = t.symmetry
                 for q, axis in enumerate(axes if s else (None,)):
                     if progress:
@@ -1053,8 +1067,12 @@ def find_plans(job, progress=None, found=None):
                     if plan:
                         if k:
                             plan.why += " More don't fit on this grid."
-                        add(plan)
-                if len(plans) > before:
+                        made.append(plan)
+                for plan in sorted(made, key=lambda p: p.score):
+                    if plan.title == "Fewer folds" and any(len(p.creases) <= len(plan.creases) for p in plans if p.model):
+                        plan.title = "Bigger squares"
+                    add(plan)
+                if made:
                     break
     except engine.FigureError as e:
         problem = e
@@ -1233,7 +1251,7 @@ class Window(QMainWindow):
         self.kind.setAccessibleName("What are you drawing?")
         self.kind.activated.connect(self._kind_chosen)
         d.addWidget(self.kind)
-        self.tidy_btn = button("Tidy up my drawing", self._tidy, tip="Straightens the body and makes both halves match")
+        self.tidy_btn = button("Tidy up my drawing", self._tidy, tip="Straightens the body, makes both halves match and gives straight legs a knee")
         d.addWidget(self.tidy_btn)
         s.addWidget(self.kind_box)
         self.detail_box = QWidget()
@@ -1364,17 +1382,27 @@ class Window(QMainWindow):
         self._drawing_changed()
 
     def _tidy(self):
-        """Straighten the body and make both halves equal."""
+        """Straighten the body, make both halves equal, and give straight legs a knee."""
         c = self.canvas
-        new = roles.tidy(c.figure, self.tree) if self.tree is not None else None
-        if new is None:
-            self._hint("Tidying works for figures seen from above or from the front, with a left and a right side.")
+        if self.tree is None or not self.tree.symmetry:
+            return
+        new = roles.tidy(c.figure, self.tree)
+        fig, t = new or copy.deepcopy(c.figure), self.tree
+        if new:
+            try:
+                source = read_drawing(dict(mode="stick", figure=new, stout=self.stout.value() / 100))
+                t = grow_tree(source, source[1])
+            except engine.FigureError:
+                t = None
+        knees = roles.joints(fig, t) if t is not None else 0
+        if new is None and not knees:
+            self._hint("This drawing is seen from the side and its legs already have knees, so there is nothing to tidy.")
             return
         c.snapshot()
-        c.figure = new
+        c.figure = fig
         c.lines.pop("stick", None)
         self._drawing_changed()
-        self._hint("Done. Undo brings your drawing back.")
+        self._hint("Done." + (" Straight legs and arms now have a joint." if knees else "") + " Undo brings your drawing back.")
 
     def _tips_moved(self, k):
         if self.rungs and not self.tips.signalsBlocked():
@@ -1439,7 +1467,7 @@ class Window(QMainWindow):
         if m == "shape" and self.canvas.tool in ("move", "label"):
             self.set_tool("draw")
         self.examples.clear()
-        self.examples.addItems(["Choose…", *(FIGURES if m == "stick" else SHAPES)])
+        self.examples.addItems(["Choose…", *(sorted(SUBJECTS) if m == "stick" else SHAPES)])
         self.detail_box.setVisible(m == "shape")
         self.stout_box.setVisible(m == "stick")
         self.kind_box.setVisible(m == "stick")
@@ -1461,10 +1489,10 @@ class Window(QMainWindow):
 
     def _example(self, _):
         t = self.examples.currentText()
-        if t in FIGURES or t in SHAPES:
+        if t in SUBJECTS or t in SHAPES:
             self.canvas.snapshot()
             if self.canvas.mode == "stick":
-                self.canvas.figure = copy.deepcopy(FIGURES[t])
+                self.canvas.figure = copy.deepcopy(SUBJECTS[t])
                 self.stout.blockSignals(True)
                 self.stout.setValue(45)
                 self.stout.blockSignals(False)

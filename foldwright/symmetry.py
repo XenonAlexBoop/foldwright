@@ -15,6 +15,8 @@ from .engine import FigureError, Limb, Tree
 
 
 SAME_SIDE = 0.01                # price of a pair drawn on one side of the body: left goes with right if it can
+UNLIKE = 0.06                   # price of pairs that point different ways: all lie side by side, or all mirror each other
+UPRIGHT = 0.008                 # what an upright axis is worth
 LONELY = 0.06                   # price of a tip without a twin: the axis has little room
 
 
@@ -33,7 +35,7 @@ def _length(t, a, b):
 
 class _Matcher:
     def __init__(self, t, pair, single):
-        self.t, self.memo, self.hang, self.sides = t, {}, {}, False
+        self.t, self.memo, self.hang, self.sides, self.beside = t, {}, {}, False, False
         self.pair = {a: b for a, b in (pair or {}).items() if a in t.adj and b in t.adj}
         self.single = set(single or ())
 
@@ -82,7 +84,7 @@ class _Matcher:
 
     def hanging(self, n, used):
         """Split the limbs at n into pairs and limbs that stay on the axis: (cost, pairs, singles)."""
-        key = (n, frozenset(used))
+        key = (n, frozenset(used), self.beside)
         if key in self.hang:
             return self.hang[key]
         t = self.t
@@ -103,8 +105,9 @@ class _Matcher:
                 got = split(rest[:i] + rest[i + 1:]) if m else None
                 if got:
                     side = got[3] + (SAME_SIDE * t.total if self.sides and ahead and flank(a) == flank(b) and self.pair.get(a) != b else 0.0)
-                    if best is None or got[0] + m[0] + side < best[0] + best[3]:
-                        best = (got[0] + m[0], [(a, b, m)] + got[1], got[2], side)
+                    odd = 0.0 if self.pair.get(a) == b else UNLIKE * t.total * unlike(a, b)
+                    if best is None or got[0] + m[0] + odd + side < best[0] + best[3]:
+                        best = (got[0] + m[0] + odd, [(a, b, m)] + got[1], got[2], side)
             return best
 
         kids = [k for k, _ in t.adj[n] if k not in used]
@@ -116,6 +119,11 @@ class _Matcher:
         def flank(a):
             far = max(self.branch(n, a), key=lambda q: np.hypot(*np.subtract(t.pos[q], t.pos[n])))
             return np.sign(np.sin(t._angle(n, far) - axis))
+
+        def unlike(a, b):
+            x, y = t._angle(n, a), t._angle(n, b)
+            gap = lambda q: abs((q + np.pi) % (2 * np.pi) - np.pi)
+            return gap(x - y if self.beside else x + y - 2 * axis) / np.pi if ahead else 0.0
         got = split(kids) if len(kids) <= 8 else None
         out = got[:3] if got else (None, None, None)
         self.hang[key] = out
@@ -156,37 +164,45 @@ def find(t, pair=None, single=None, limit=0.14, line=None):
                 M.memo, M.hang = {}, {}
             if any(n in M.pair for n in path):
                 continue
-            cost = LONELY * t.total * sum(len(t.adj[n]) == 1 for n in {s, e})
-            off, twin, pairs, alone, ok = 0.0, {n: n for n in path}, [], [], True
-            for k, n in enumerate(path):
-                c, ps, ss = M.hanging(n, set(path[max(0, k - 1):k + 2]) - {n})
-                if c is None:
-                    ok = False
-                    break
-                cost += c
-                for a, b, m in ps:
-                    pairs.append((n, a, b))
-                    twin.update(m[1])
-                    off += m[0]
-                for a in ss:
-                    alone.append((n, a))
-                    twin.update({q: q for q in M.branch(n, a)})
-            if not ok or not pairs or off > limit * t.total:
-                continue
-            length = sum(_length(t, a, b) for a, b in zip(path, path[1:]))
-            bend = 0.0                                  # a body runs on; it doesn't turn off into a leg
-            for a, b, c in zip(path, path[1:], path[2:]):
-                bend += 1 - np.cos(t._angle(a, b) - t._angle(b, c))
-            for n in path:                              # wings lie opposite each other; so do head and tail
-                facing = sum(np.cos(t._angle(n, a) - t._angle(n, b)) < -.75 for m, a, b in pairs if m == n)
-                if sum(m == n for m, _, _ in pairs) <= 2:   # with more limbs, as on an insect, it says nothing
-                    cost += 0.15 * t.total * max(0, facing - 1)
-            score = cost - 0.06 * length + 0.1 * t.total * bend
-            if best is None or score < best[0]:
-                best = (score, Symmetry(path, twin, off / t.total, pairs, alone))
+            for M.beside in (False, True):              # seen from above, or from the side
+                cost = LONELY * t.total * sum(len(t.adj[n]) == 1 for n in {s, e})
+                off, twin, pairs, alone, ok = 0.0, {n: n for n in path}, [], [], True
+                for k, n in enumerate(path):
+                    c, ps, ss = M.hanging(n, set(path[max(0, k - 1):k + 2]) - {n})
+                    if c is None:
+                        ok = False
+                        break
+                    cost += c
+                    for a, b, m in ps:
+                        pairs.append((n, a, b))
+                        twin.update(m[1])
+                        off += m[0]
+                    for a in ss:
+                        alone.append((n, a))
+                        twin.update({q: q for q in M.branch(n, a)})
+                if not ok or not pairs or off > limit * t.total:
+                    continue
+                length = sum(_length(t, a, b) for a, b in zip(path, path[1:]))
+                bend = 0.0                                  # a body runs on; it doesn't turn off into a leg
+                for a, b, c in zip(path, path[1:], path[2:]):
+                    bend += 1 - np.cos(t._angle(a, b) - t._angle(b, c))
+                for n in path:                              # wings lie opposite each other; so do head and tail
+                    facing = sum(np.cos(t._angle(n, a) - t._angle(n, b)) < -.75 for m, a, b in pairs if m == n)
+                    if sum(m == n for m, _, _ in pairs) <= 2:   # with more limbs, as on an insect, it says nothing
+                        cost += 0.15 * t.total * max(0, facing - 1)
+                if len(path) == 1:
+                    cost += .16 * t.total               # a body is more than one point
+                elif not M.beside:                  # people draw a figure seen from above head up
+                    run = np.subtract(t.pos[path[0]], t.pos[path[-1]])
+                    cost -= UPRIGHT * t.total * abs(run[1]) / max(np.hypot(*run), 1e-9)
+                score = cost - 0.06 * length + 0.1 * t.total * bend
+                if best is None or score < best[0]:
+                    best = (score, Symmetry(path, twin, off / t.total, pairs, alone))
+                    best[1].plain = (cost - 0.06 * length) / t.total
+                    best[1].beside = M.beside
     if best:
         # the axis is settled; now left goes with right wherever limbs of like length allow it
-        sym, M.sides, M.hang = best[1], True, {}
+        sym, M.sides, M.hang, M.beside = best[1], True, {}, best[1].beside
         path, twin, pairs, alone = sym.spine, {n: n for n in sym.spine}, [], []
         for k, n in enumerate(path):
             _, ps, ss = M.hanging(n, set(path[max(0, k - 1):k + 2]) - {n})
@@ -230,7 +246,8 @@ def _extend(t, s):
 def balance(build, pair=None, single=None, line=None):
     """Tree with its symmetry, trying to bring junctions of a pair together.
 
-    build(join) makes the tree.  Returns (tree, Symmetry or None).
+    build(join) makes the tree.  Returns (tree, Symmetry or None).  Joints are only merged to make
+    better pairs, never to straighten the body: a short neck is part of the animal.
     """
     best = None
     first = build(0.0)
@@ -242,7 +259,7 @@ def balance(build, pair=None, single=None, line=None):
         s = find(t, pair, single, line=line)
         if s:
             lost = len(first.leaves) - len(t.leaves)
-            score = s.score + 0.6 * join + 0.2 * lost
+            score = s.plain + 0.6 * join + 0.2 * lost
             if best is None or score < best[0] - 1e-9:
                 best = (score, t, s)
     if line and not best:

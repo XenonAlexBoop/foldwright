@@ -6,7 +6,11 @@ Sketch a stick figure or a shape. Foldwright finds how to fold it from a single 
 
 ![A mantis goes from a sketch to creases, folds up from a flat sheet and stands on its legs](docs/img/mantis.gif)
 
-*This mantis started as a stick figure with twelve limb ends. The app found the 138 creases and folded the sheet in simulation, without paper ever passing through paper. It is in the app: pick **Mantis** from the examples.*
+*This mantis started as a stick figure with twelve limb ends. The app found the 99 creases and folded the sheet in simulation, without paper ever passing through paper. It is in the app: pick **Mantis** from the examples.*
+
+![Twelve stick figures and the origami the app makes from them](docs/img/gallery.png)
+
+*Twelve of the 28 drawings you can start from. Each one is folded from a 20 cm square.*
 
 [![Download for Windows](docs/download-button.svg)](https://github.com/XenonAlexBoop/foldwright/releases/latest/download/Foldwright-Setup.exe)
 
@@ -59,7 +63,9 @@ With [Python 3.10 or newer](https://www.python.org/downloads/), [download the so
    - *Shape:* draw the body, each leg, each fin and the tail as separate outlines. They may overlap. The app uses their real thickness.
 
    The app marks the axis of symmetry and gives both limbs of a pair the same number. If it guessed wrong, pick the *Symmetry* tool and drag a line along the body: that becomes the axis. Or click a limb to pair it with another one, make a mirrored copy, or keep it on the axis. You can also choose the front and back colour of your paper.
-   *Tidy up my drawing* straightens the body and makes both halves match.
+   *Tidy up my drawing* straightens the body, makes both halves match and gives straight legs a knee.
+
+   Not sure how to begin? *Start from an example* has 28 drawings, from a cat to a scorpion. Change any of them as you like.
 
    Under *Complexity* you decide how hard it gets. The app starts from what your paper allows (16 × 16 squares on a 20 cm sheet) and you can pick a coarser or finer grid. A slider sets how many limb ends to fold; the ones left out turn pale in your drawing.
 2. **Choose.** Compare the options: the axis of symmetry corner to corner or edge to edge, and a coarser grid with fewer folds when the figure fits on one. *Look for an easier version* compares dozens of slightly different versions in two or three minutes and keeps the one that folds best.
@@ -72,6 +78,7 @@ New to origami? Start with the **Bird** example and its 8 × 8 grid.
 - A stick figure is a tree: limbs that meet at joints and end in tips.
 - The sheet is folded into a grid of 8, 16 or 32 squares. Every fold of the grid brings an edge onto a crease that is already there, so nothing is measured.
 - Every limb becomes a whole number of squares long. The app compares several placements of the tips on grid points and keeps the one with the least folding for a large, faithful figure. Two tips must be at least as far apart on the sheet as along the figure.
+- Which rules make a design good? The app follows what published origami designs have in common. [What it learned, and from where](LEARNED.md).
 - That placement decides every other crease, and all of them are grid lines or 45° diagonals through grid points. Origami designers call this *box pleating*.
 - The paper is pleated as deep as the drawn body is thick, so a whale gets a belly and a snake doesn't. Deeper pleats also mean fewer creases.
 - It looks for a body axis and left/right pairs, even in a side view. The axis of symmetry can run from corner to corner or from edge to edge, and you get both.
@@ -88,4 +95,4 @@ For drawn shapes it first finds the centre lines of the shape and treats those a
 
 ## Files
 
-`foldwright/engine.py` reading the drawing · `grid.py` placement and creases · `layers.py` stacking check · `shapes.py` outlines · `symmetry.py` axis and pairs · `parts.py` separate outlines and thickness · `roles.py` what each limb is · `model.py` finished figure · `simulate.py` folding animation · `figure.py` drawing · `tutorial.py` steps · `draw.py` pictures and PDFs · `update.py` updates · `app.py` window · `tests/` checks
+`foldwright/engine.py` reading the drawing · `grid.py` placement and creases · `layers.py` stacking check · `shapes.py` outlines · `symmetry.py` axis and pairs · `parts.py` separate outlines and thickness · `roles.py` what each limb is · `subjects.py` drawings to start from · `model.py` finished figure · `simulate.py` folding animation · `figure.py` drawing · `tutorial.py` steps · `draw.py` pictures and PDFs · `update.py` updates · `app.py` window · `tests/` checks

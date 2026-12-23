@@ -195,7 +195,7 @@ def sheet(p, rect, plan, data, u=1.0, thumb=False, limbs=None, seen=()):
         for i, n in enumerate(plan.tree.leaves):
             if limbs and not any(k in limbs for _, k in plan.tree.adj[n]):
                 continue
-            _chip(p, fr(plan.g.points[i] * 2), plan.letter[n], u, INK, WHITE)
+            _chip(p, fr(plan.g.points[i]), plan.letter[n], u, INK, WHITE)
 
 
 def folds(plan, data):
@@ -514,7 +514,7 @@ def solid(p, rect, plan, t, spin=(-0.5, 0.95), u=1.0, labels=True):
         mid = Q[:, :2].mean(0)
         spots = []
         for i, leaf in enumerate(plan.tree.leaves):
-            q = Q[mesh.index[tuple(int(c) * 2 for c in plan.g.points[i])]][:2]
+            q = Q[mesh.index[tuple(int(c) for c in plan.g.points[i])]][:2]
             spots.append((q, q - mid, plan.letter[leaf]))
         _labels(p, fr, rect, spots, u)
 

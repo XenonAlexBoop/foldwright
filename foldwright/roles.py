@@ -12,21 +12,22 @@ import numpy as np
 # role: (name in the menu, group)
 ROLES = {
     "body": ("Body", 0), "head": ("Head", 0), "neck": ("Neck", 0), "abdomen": ("Abdomen, full and round", 0), "tail": ("Tail", 0),
+    "trunk": ("Trunk or tentacle", 0),
     "leg": ("Leg", 1), "arm": ("Arm", 1), "claw": ("Folded arm, like a mantis", 1), "finger": ("Finger or toe", 1),
     "wing": ("Wing", 2), "fin": ("Fin", 2), "ear": ("Ear", 2), "petal": ("Leaf or petal", 2),
     "horn": ("Antenna, horn or whisker", 3), "branch": ("Branch, thinner as it splits", 3),
 }
-SHORT = {"body": "body", "head": "head", "neck": "neck", "abdomen": "abdomen", "tail": "tail", "leg": "leg", "arm": "arm", "claw": "folded arm",
+SHORT = {"body": "body", "head": "head", "neck": "neck", "abdomen": "abdomen", "tail": "tail", "trunk": "trunk", "leg": "leg", "arm": "arm", "claw": "folded arm",
          "finger": "", "wing": "wing", "fin": "fin", "ear": "ear", "petal": "leaf", "horn": "antenna", "branch": ""}
 KINDS = {"auto": "Let the app guess", "insect": "An insect", "animal": "An animal", "bird": "A bird", "fish": "A fish", "person": "A person",
          "plant": "A plant or tree", "none": "Something else, no labels"}
-WORDS = {"head": ("head", "cap", "beak", "snout"), "tail": ("tail", "coad"), "abdomen": ("abdomen",), "wing": ("wing", "arip"), "leg": ("leg", "foot", "picior", "lab"),
+WORDS = {"trunk": ("trunk", "tentac", "tromp"), "head": ("head", "cap", "beak", "snout"), "tail": ("tail", "coad"), "abdomen": ("abdomen",), "wing": ("wing", "arip"), "leg": ("leg", "foot", "picior", "lab"),
          "arm": ("arm", "brat", "braț", "hand", "man"), "ear": ("ear", "ureche"), "horn": ("horn", "antenna", "corn"), "fin": ("fin", "inot"), "neck": ("neck", "gat")}
 
 # thickness from the inner end (0) to the outer end (1), as a share of the widest place
 PROFILE = {
     "abdomen": [(0, .5), (.3, 1), (.6, .95), (.85, .5), (1, .05)], "head": [(0, .7), (.35, 1), (.7, .7), (1, .12)],
-    "tail": [(0, 1), (1, .1)], "leg": [(0, 1), (.4, .75), (1, .3)], "arm": [(0, 1), (.4, .75), (1, .3)],
+    "tail": [(0, 1), (1, .1)], "trunk": [(0, 1), (.35, .7), (1, .3)], "leg": [(0, 1), (.4, .75), (1, .3)], "arm": [(0, 1), (.4, .75), (1, .3)],
     "claw": [(0, .7), (.35, 1), (.65, .85), (1, .2)], "finger": [(0, 1), (1, .3)], "horn": [(0, 1), (1, .3)],
     "ear": [(0, .6), (.4, 1), (1, .05)], "wing": [(0, .4), (.4, 1), (.7, .85), (1, .05)], "fin": [(0, 1), (1, .05)],
     "petal": [(0, .3), (.5, 1), (1, .05)],
@@ -40,7 +41,7 @@ def _widest(role, L, B):
     """Greatest thickness of a limb of length L on a figure whose body is B thick."""
     return {
         "body": B, "neck": .62 * B, "abdomen": min(max(2.3 * B, .36 * L), .62 * L), "head": min(max(1.3 * B, .35 * L), 1.1 * L),
-        "tail": .85 * B, "leg": max(.14 * B, min(.5 * B, .3 * L)), "arm": max(.14 * B, min(.45 * B, .3 * L)), "claw": min(.8 * B, .3 * L),
+        "tail": .85 * B, "trunk": .6 * B, "leg": max(.14 * B, min(.5 * B, .3 * L)), "arm": max(.14 * B, min(.45 * B, .3 * L)), "claw": min(.8 * B, .3 * L),
         "finger": min(.24 * B, .35 * L), "horn": min(.22 * B, .3 * L), "ear": .45 * L, "wing": min(max(.28 * L, .8 * B), .42 * L),
         "fin": min(.5 * L, 1.2 * B), "petal": .42 * L,
     }[role]
@@ -144,51 +145,112 @@ def guess(t, kind="auto", said=None):
     t.kind = kind
     if kind == "plant":
         return {k: "branch" for k in range(len(t.limbs))}
-    spine, side = sym.spine, seen_from_side(t)
-    ks = [t.limb_between(a, b) for a, b in zip(spine, spine[1:])]
-    if not ks:
+    if len(sym.spine) < 2 or not sym.pairs:
         return {}
-    pairs = [(n, a, t.limb_between(n, a)) for n, a, _ in sym.pairs]
+    side = seen_from_side(t)
     long = lambda k: t.limbs[k].length
-    reach = lambda n, a: long(t.limb_between(n, a)) + max([reach(a, v) for v, _ in t.adj[a] if v != n], default=0)
-    # which end is the head?
-    at = np.r_[0, np.cumsum([long(k) for k in ks])]
 
-    def headness(q):
-        n, k = spine[q], ks[0 if q == 0 else -1]
-        other = ks[-1 if q == 0 else 0]
-        s = 1.5 if len(t.adj[n]) > 1 else (1.0 if long(k) < .8 * long(other) else 0.0)
-        s += sum(.8 for m, a, _ in pairs if reach(m, a) < .13 * size and abs(at[spine.index(m)] - at[q]) < .28 * at[-1])
-        if side:
-            s += .7 if t.pos[n][1] > t.pos[spine[-1 if q == 0 else 0]][1] else 0
-        return s + {"head": 20, "neck": 9, "tail": -20, "abdomen": -20}.get(said.get(k), 0)
-    if headness(0) < headness(-1):
-        spine, ks = spine[::-1], ks[::-1]
-        at = at[-1] - at[::-1]
-    place = {n: at[i] / max(at[-1], 1e-9) for i, n in enumerate(spine)}
-    big = sorted([(place[n], n, a, k) for n, a, k in pairs if reach(n, a) >= .13 * size], key=lambda q: q[0])
+    def reach(n, a):
+        return long(t.limb_between(n, a)) + max([reach(a, v) for v, _ in t.adj[a] if v != n], default=0)
 
     def turn(k):
         d = np.diff(t.limbs[k].points, axis=0)
         a = np.unwrap(np.arctan2(d[:, 1], d[:, 0]))
         return math.degrees(np.abs(np.diff(a)).sum())
-    legless = len(t.adj[spine[-1]]) > 1                 # the axis ends where two limbs start: a person
-    if kind == "auto":
-        straight = [q for q in big if turn(q[3]) < 25]
-        kind = ("insect" if not side and len(big) >= 3 else "person" if legless and len(big) == 2 and not side else
-                "bird" if not side and len(big) == 1 and len(straight) == 1 else "animal")
-    t.kind = kind
-    roles = {}
-    first = min((q for q in (place[n] for n, _, _ in pairs) if q > .08), default=1.0)
-    for i, k in enumerate(ks):
-        tip = len(t.adj[spine[0]]) == 1 and i == 0
-        last = len(t.adj[spine[-1]]) == 1 and i == len(ks) - 1
-        if tip:
-            roles[k] = "head"
-        elif last:
-            roles[k] = "abdomen" if kind == "insect" else "tail"
+
+    def tip(n, a):
+        """Where a limb ends: the far end of its longest branch."""
+        while len(t.adj[a]) > 1:
+            n, a = a, max((v for v, _ in t.adj[a] if v != n), key=lambda v: reach(a, v))
+        return np.asarray(t.pos[a], float)
+
+    # one line per pair of limbs
+    P = [dict(n=n, a=a, b=b, k=t.limb_between(n, a), long=(reach(n, a) + reach(n, b)) / 2, forks=len(t.adj[a]) > 1,
+              turn=(turn(t.limb_between(n, a)) + turn(t.limb_between(n, b))) / 2,
+              way=(tip(n, a) + tip(n, b)) / 2 - np.asarray(t.pos[n], float)) for n, a, b in sym.pairs]
+    most = max(q["long"] for q in P)
+
+    def face(spine):
+        """How much the start of this axis looks like the head, with everything measured from there."""
+        ks = [t.limb_between(a, b) for a, b in zip(spine, spine[1:])]
+        at = np.r_[0, np.cumsum([long(k) for k in ks])]
+        n, m = spine[0], spine[-1]
+        ahead = np.asarray(t.pos[n], float) - np.asarray(t.pos[m], float)
+        ahead = ahead / max(np.linalg.norm(ahead), 1e-9)
+        score = {"head": 20, "neck": 9, "tail": -20, "abdomen": -20, "trunk": 20}.get(said.get(ks[0]), 0) + 6 * (n in t.round)
+        for q in P:
+            place = at[spine.index(q["n"])] / at[-1]
+            q["place"], q["on"] = place, float(q["way"] @ ahead) / max(q["long"], 1e-9)
+            small = q["long"] < .6 * most and q["long"] < .45 * at[-1]
+            q["up"] = side and q["way"][1] > 0
+            if small and place < .42 and (q["up"] if side else q["on"] > .3 or q["long"] < .13 * size):
+                score += 1.4                            # ears, antennae, horns
+        if len(t.adj[n]) > 1:                           # the axis stops where two limbs start: jaws, or a pair of legs?
+            fork = max((q["long"] for q in P if q["n"] == n), default=0.0)
+            score += 1.2 if fork < .3 * at[-1] else 0 if fork < .58 * at[-1] else -2.0
+        elif len(t.adj[m]) == 1:
+            score += (.4 if side else .8) * float(np.sign(round(long(ks[-1]) / long(ks[0]) - 1, 1)))
+        if side:
+            height = lambda k: float(t.limbs[k].points[:, 1].max())
+            score += .9 * float(np.sign(round((height(ks[0]) - height(ks[-1])) / size, 2)))
+            E = t.limbs[ks[0]].points
+            d = np.diff(E if t.limbs[ks[0]].u == n else E[::-1], axis=0)      # from the tip inwards
+            if len(d) > 1 and len(t.adj[n]) == 1:       # a neck goes up, then the muzzle points forward
+                rise = lambda v: math.degrees(math.asin(-v[1] / max(np.linalg.norm(v), 1e-9)))
+                score += 1.2 if rise(d[-1]) > 25 and rise(d[0]) < rise(d[-1]) - 20 else 0
         else:
-            roles[k] = "neck" if at[i + 1] / max(at[-1], 1e-9) <= first + 1e-9 and kind != "insect" and i <= 1 and len(ks) > 2 else "body"
+            score += .9 * (ahead[1] > .5) - .9 * (ahead[1] < -.5)            # most people draw the head at the top
+        return score
+    spine = max((list(sym.spine), list(sym.spine)[::-1]), key=face)
+    face(spine)                                         # leaves the measurements for this direction in P
+    ks = [t.limb_between(a, b) for a, b in zip(spine, spine[1:])]
+    if not ks:
+        return {}
+    at = np.r_[0, np.cumsum([long(k) for k in ks])]
+    axis = at[-1]
+    hub = {n: at[i] / axis for i, n in enumerate(spine)}
+    P.sort(key=lambda q: (q["place"], -q["on"]))
+    for q in P:                                         # what grows forwards from the very front, or carries pincers there
+        q["front"] = not q["up"] and (q["place"] < .02 and q["on"] > .3 or q["place"] < .45 and q["on"] > .3 and q["forks"]
+                                          or q["place"] < .25 and q["on"] > .3 and q["long"] < min(.25 * size, .75 * most))
+        q["big"] = q["long"] >= .13 * size and not q["up"]
+    big = [q for q in P if q["big"] and not q["front"]]
+    straight = lambda q: q["turn"] < 15 and not q["forks"]
+    legless = len(t.adj[spine[-1]]) > 1                 # the axis ends where two limbs start: a person
+    top = sorted(big, key=lambda q: -q["long"])
+    winged = bool(not side and len(top) > 1 and straight(top[0]) and not straight(top[1]) and top[0]["long"] > 1.1 * top[1]["long"]
+                  and top[0]["place"] <= top[1]["place"] + .05 and top[0]["on"] > -.5 and len(top) < 4)
+    if kind == "auto":
+        if side:
+            kind = "animal"
+        elif len(big) >= 3 and all(straight(q) for q in big) and len({q["n"] for q in big}) == 1 and max(long(ks[0]), long(ks[-1])) > 1.05 * most:
+            kind = "plant"
+        elif len(big) >= 3:
+            kind = "animal" if winged else "insect"
+        elif len(big) == 2:
+            wings = all(straight(q) and q["long"] > .6 * axis for q in big)
+            kind = ("person" if legless else "insect" if wings else
+                    "bird" if straight(top[0]) and top[0]["long"] > 1.6 * top[1]["long"] else "insect" if any(q["front"] and q["forks"] for q in P) else "animal")
+        else:
+            kind = "bird" if len(big) == 1 and straight(big[0]) else "animal"
+    t.kind = kind
+    if kind == "plant":
+        roles = {k: "branch" for k in range(len(t.limbs))}
+        if all(straight(q) for q in P) and len({q["n"] for q in P}) == 1:
+            roles.update({t.limb_between(q["n"], x): "petal" for q in P for x in (q["a"], q["b"])})
+        return roles
+    roles = {}
+    pincers = any(q["front"] and q["forks"] for q in P)
+    first = min((q["place"] for q in P if q["big"]), default=1.0)
+    for i, k in enumerate(ks):
+        head = len(t.adj[spine[0]]) == 1 and i == 0
+        last = len(t.adj[spine[-1]]) == 1 and i == len(ks) - 1
+        if head:
+            roles[k] = "neck" if kind in ("animal", "bird") and long(k) > .42 * axis and turn(k) < 25 and k not in t.rounds else "head"
+        elif last:
+            roles[k] = ("tail" if pincers and long(k) > .5 * axis else "abdomen") if kind == "insect" else "tail"
+        else:
+            roles[k] = "head" if kind == "bird" and i == 0 else "neck" if at[i + 1] / axis <= first + 1e-9 and kind in ("animal", "bird") else "body"
 
     def below(n, a, role):
         """Limbs that branch off a limb: fingers, or smaller branches of the same thing."""
@@ -200,28 +262,32 @@ def guess(t, kind="auto", said=None):
     def put(n, a, role):
         roles[t.limb_between(n, a)] = role
         below(n, a, role)
-    for q, (n, a, b) in enumerate(sym.pairs):
-        k, p = t.limb_between(n, a), place[n]
-        ends = len(t.adj[spine[0]]) > 1 and n == spine[0]   # the axis stops where the jaws begin
-        if ends and kind == "animal" and reach(n, a) >= max(reach(m, c) for m, c, _ in pairs if m == n) - 1e-6:
-            role = "head"
-        elif reach(n, a) < .13 * size:
-            role = "horn" if kind == "insect" else "fin" if kind == "fish" else "ear" if p < .15 else "arm" if big and p < big[-1][0] else "horn"
+    flying = kind == "insect" and len(big) == 2 and all(straight(q) for q in big)
+    bent = sum(q["turn"] > 25 for q in big)
+    for q in P:
+        crest = "horn" if q["forks"] or q["turn"] > 25 or kind == "insect" else "ear"
+        if q["place"] < .02 and len(t.adj[spine[0]]) > 1 and kind == "animal" and q["long"] >= max((x["long"] for x in P if x["n"] == q["n"]), default=0.0) - 1e-6 and q["long"] < .3 * axis:
+            role = "head"                               # jaws
+        elif q["up"]:
+            role = crest if q["place"] < .5 else "fin"
         elif kind == "fish":
             role = "fin"
+        elif q["front"]:
+            role = "arm" if q["forks"] or kind == "person" else crest if not (kind == "animal" and q["long"] >= .6 * most) else "arm"
+        elif q["long"] < .13 * size:
+            role = "horn" if kind == "insect" else "ear" if q["place"] < .15 else "arm" if big and q["place"] < big[-1]["place"] else "horn"
         elif kind == "person":
-            role = "arm" if (p, n, a, k) in big[:-1] or p < .6 and len(big) > 1 else "leg"
+            role = "leg" if q is big[-1] and q["place"] > .5 else "arm"
         elif kind == "bird":
-            role = "wing" if reach(n, a) >= max(reach(m, c) for _, m, c, _ in big) - 1e-6 else "leg"
+            role = "wing" if q is top[0] else "leg"
         elif kind == "insect":
-            back = math.cos(t._angle(n, a) - t._angle(spine[0], spine[-1])) > .5
-            role = "claw" if turn(k) > 170 else "wing" if turn(k) < 25 and back and len(big) > 3 else "leg"
+            role = "claw" if q["turn"] > 170 else "wing" if flying or straight(q) and q["on"] < -.5 and bent >= 2 and len(big) > 3 else "leg"
         else:
-            role = "leg"
-            if len(big) > 1 and big[0][1] == n and reach(n, a) < .62 * max(reach(m, c) for _, m, c, _ in big):
+            role = "wing" if winged and q is top[0] else "leg"
+            if role == "leg" and len(big) > 1 and q is next(x for x in big if not (winged and x is top[0])) and q["long"] < .62 * most:
                 role = "arm"
-        for x in (a, b):
-            put(n, x, role)
+        for x in (q["a"], q["b"]):
+            put(q["n"], x, role)
     for n, a in sym.singles:
         put(n, a, "fin" if kind == "fish" or side else "horn" if reach(n, a) < .13 * size else "fin")
     return roles
@@ -327,6 +393,76 @@ def tidy(figure, t):
     return out
 
 
+# how far a knee or an elbow stands out from the straight line, as a share of the limb
+KNEE = {"insect": .2, "animal": .15, "bird": .12, "person": .13}
+
+
+def joints(figure, t):
+    """Give straight legs and arms a knee or an elbow, half way along, as designers do.  Returns how many.
+
+    A joint is folded after the base is finished, so it adds nothing to the crease pattern.
+    """
+    sym, made = t.symmetry, 0
+    if not sym or len(sym.spine) < 2 or t.kind not in KNEE:
+        return 0
+    side = seen_from_side(t)
+    head = next((n for k, r in t.roles.items() if r == "head" for n in (t.limbs[k].u, t.limbs[k].v) if n in sym.spine), sym.spine[0])
+    line = list(sym.spine)
+    if line.index(head) > len(line) / 2:
+        line.reverse()
+    ahead = np.subtract(t.pos[line[0]], t.pos[line[-1]])
+    ahead = ahead / max(np.linalg.norm(ahead), 1e-9)
+    for n, a, b in sym.pairs:
+        for v in (a, b):
+            k = t.limb_between(n, v)
+            if t.roles.get(k) not in ("leg", "arm") or v not in figure.nodes or len(t.adj[v]) != 1 or t.limbs[k].length < .1 * float(t.D.max()):
+                continue
+            path = [v]
+            while len(path) < 2 or len(figure.neighbours(path[-1])) == 2:
+                path.append(next(x for x in figure.neighbours(path[-1]) if x not in path))
+            P = np.array([figure.nodes[x][:2] for x in path], float)
+            d = P[0] - P[-1]
+            L = float(np.linalg.norm(d))
+            across = np.array([-d[1], d[0]]) / max(L, 1e-9)
+            if L < 1 or np.abs((P - P[-1]) @ across).max() > .06 * L:
+                continue                                # it has a bend already
+            up = np.array([ahead[0], -ahead[1]])        # the drawing counts downwards
+            if side:                                    # knees point forwards in front and backwards behind
+                want = up if line.index(n) < len(line) / 2 - .5 else -up
+            else:                                       # knees stand out from the body
+                want = d - up * (d @ up)
+                if abs(across @ want) < .2 * np.linalg.norm(want):
+                    want = -up if d @ up > 0 else up
+            if across @ want < 0:
+                across = -across
+            bend = KNEE[t.kind] * (1 if side else max(.4, abs(across @ (d - up * (d @ up))) / L))    # sideways legs bend less, or they'd cross
+            q = (P[0] + P[-1]) / 2 + across * bend * L
+            tag = figure.tags.get(tuple(sorted(path[:2])))
+            for x, y in zip(path, path[1:]):
+                figure.edges[:] = [e for e in figure.edges if set(e) != {x, y}]
+                figure.tags.pop(tuple(sorted((x, y))), None)
+            for x in path[1:-1]:
+                figure.nodes.pop(x)
+            figure._next += 1
+            m = figure._next
+            figure.nodes[m] = [float(q[0]), float(q[1]), 0.0]
+            figure.edges += [[path[-1], m], [m, v]]
+            if tag:
+                figure.tags[tuple(sorted((path[-1], m)))] = list(tag)
+                figure.tags[tuple(sorted((m, v)))] = list(tag)
+            made += 1
+    return made
+
+
+def _broad(t):
+    """How much wider than a bird's the wings are: a butterfly is nearly all wing, a dragonfly is not."""
+    wings = [t.limbs[k].length for k, r in t.roles.items() if r == "wing"]
+    rest = [t.limbs[k].length for k, r in t.roles.items() if r in ("abdomen", "tail")]
+    if t.kind != "insect" or len(wings) < 4 or "leg" in t.roles.values():
+        return 1.0
+    return 1.9 if max(rest, default=0) < .7 * max(wings) else 1.0
+
+
 def e_said(t, k):
     """The role the person gave limb k or its twin, if any."""
     return t.said.get(k) or t.said.get(_twin(t, k))
@@ -346,6 +482,8 @@ class Thickness:
     def __call__(self, t):
         """Per limb [(share of the way from u to v, thickness)]; also sets t.roles and t.sure."""
         _measure(t)
+        t.round = {n for n in t.leaves if n in self.figure.nodes and self.figure.nodes[n][2] > 0}
+        t.rounds = {t.adj[n][0][1] for n in t.round}
         t.kind = self.figure.kind
         said, factor = dict(t.said), dict(t.factor)
         for k in range(len(t.limbs)):                   # twins follow each other
@@ -356,6 +494,7 @@ class Thickness:
                 factor[k] = t.factor[j]
         t.roles = {**guess(t, self.figure.kind, said), **said}
         t.sure, t.factor = set(said), factor
+        wide = _broad(t)
         B = (0.05 + 0.2 * self.stout) * float(t.D.max()) * BUILD.get(t.kind, 1.0)
         on = set(t.symmetry.spine) if t.symmetry else set()
         rows = []
@@ -382,7 +521,7 @@ class Thickness:
                 w = [_widest(role, e.length, B) * (1 - .8 * max(0, s - .5) * 2 if leaf else 1) for s in share]
             else:
                 x, y = zip(*PROFILE[role])
-                w = [_widest(role, e.length, B) * float(np.interp(s, x, y)) for s in share]
+                w = [_widest(role, e.length, B) * (wide if role == "wing" else 1) * float(np.interp(s, x, y)) for s in share]
                 if not leaf:                            # it goes on in fingers or toes
                     w = [max(q, .45 * max(w)) for q in w]
             w = [q * f for q in w]

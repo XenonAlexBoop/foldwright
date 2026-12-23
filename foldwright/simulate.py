@@ -363,7 +363,7 @@ def base_shape(g, mesh):
     out = []
     for v in mesh.verts:
         k, p, q, d = g.spot(*v)
-        t = d / (2 * int(g.lengths[k]))
+        t = d / (int(g.cells[k]))
         out.append([*(g.node_xy[p] * (1 - t) + g.node_xy[q] * t), float(g.z[v])])
     return np.array(out)
 

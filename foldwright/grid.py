@@ -96,29 +96,54 @@ def _biggest(lay, D, starts, rng, tries):
     return results
 
 
-def _snap(lay, L, M, P):
+def _classes(tree, cells, axis, partner, M):
+    """Which tips go on even and which on odd grid lines: up to two choices.
+
+    Distances on the sheet and along the figure must agree in parity.  Twins share a class.  On an
+    upright axis a tip has to be on the middle line, so its class is the parity of that line.
+    """
+    far = np.array([sum(int(cells[tree.limb_between(a, b)]) for (a, _), (b, _) in zip(tree.paths[0, j], tree.paths[0, j][1:])) if j else 0
+                    for j in range(len(tree.leaves))]) % 2
+    out = []
+    for c in (0, 1):
+        q = (far + c) % 2
+        if partner and any(q[i] != q[j] for i, j in enumerate(partner)):
+            return []
+        if axis == "book" and any(q[i] != M % 2 for i, j in enumerate(partner) if i == j):
+            continue
+        out.append(q)
+    return out
+
+
+def _snap(lay, L, G, P, odd):
     """Whole-number positions near layout P for whole-number tip distances L, or None."""
     n = lay.n
     pi, pj = np.triu_indices(n, 1)
-    P = P * M
+    P = P * G
+    low = np.zeros(lay.vars)                            # the parity of every free number
+    for i in range(n):
+        for a in (0, 1):
+            for k, v in lay.expr[i][a].items():
+                if k != "N":
+                    low[k] = odd[i]
     for _ in range(4):
         ax, sg = _choices(P, pi, pj)
         row = sg[:, None] * (lay.C[pi, ax] - lay.C[pj, ax])
-        lo = L[pi, pj] - row[:, -1] * M
+        lo = L[pi, pj] - row[:, -1] * G
         # first the smallest total shortfall, so a near miss can improve its choices
         A = np.c_[row[:, :-1], np.eye(len(pi))]
         r = linprog(np.r_[np.zeros(lay.vars), np.ones(len(pi))], A_ub=-A, b_ub=-lo,
-                    bounds=[(0, M)] * lay.vars + [(0, None)] * len(pi), method="highs")
+                    bounds=[(q, G - q) for q in low] + [(0, None)] * len(pi), method="highs")
         if r.status:
             return None
-        Q = lay.points(r.x[:lay.vars], M)
+        Q = lay.points(r.x[:lay.vars], G)
         if r.fun < 1e-7:
-            res = milp(np.zeros(lay.vars), constraints=LinearConstraint(row[:, :-1], lo, np.inf),
-                       integrality=np.ones(lay.vars), bounds=Bounds(0, M), options={"time_limit": 2.0})
+            res = milp(np.zeros(lay.vars), constraints=LinearConstraint(2 * row[:, :-1], lo - row[:, :-1] @ low, np.inf),
+                       integrality=np.ones(lay.vars), bounds=Bounds(0, (G - 2 * low) / 2), options={"time_limit": 1.0})
             if res.x is not None:
-                Q = np.rint(lay.points(np.rint(res.x), M)).astype(int)
+                Q = np.rint(lay.points(2 * np.rint(res.x) + low, G)).astype(int)
                 sep = np.abs(Q[pi] - Q[pj]).max(1)
-                if (sep >= L[pi, pj]).all() and Q.min() >= 0 and Q.max() <= M:
+                if (sep >= L[pi, pj]).all() and Q.min() >= 0 and Q.max() <= G and (Q % 2 == np.asarray(odd)[:, None]).all():
                     return Q
             return None
         if np.abs(Q - P).max() < 1e-9:
@@ -135,61 +160,136 @@ def _tip_distances(tree, lengths):
     return L
 
 
-def layouts(tree, M, partner=None, axis=None, want=4, seeds=None):
-    """Good whole-number layouts on an M x M sheet: up to `want` of [(positions, limb lengths, scale)]."""
+def layouts(tree, M, partner=None, axis=None, want=10, seeds=None, goal=None):
+    """Good layouts on a sheet of 2M x 2M cells: up to `want` of [(tip positions, limb lengths, scale)], in cells.
+
+    goal: the length each limb should have, if not as drawn.  scale: cells per drawn unit, halved.
+    The first thing that matters is that limbs keep their proportions, the second that the figure is big.
+    """
     out = []
     for seed in seeds or range(1, 3 if M < 8 else 6):
-        found = _try_layout(tree, M, partner, axis, 40, seed)
-        if found and not any(np.array_equal(found[0], f[0]) for f in out):
-            out.append(found)
-        if len(out) == want or out and M < 8:
+        for found in _try_layout(tree, M, partner, axis, seed, goal):
+            if not any(np.array_equal(found[0], f[0]) and np.array_equal(found[1], f[1]) for f in out):
+                out.append(found)
+    return sorted(out, key=lambda q: _unlike(q[1], goal if goal is not None else [e.length for e in tree.limbs], tree, M))[:want]
+
+
+def level_goal(tree):
+    """Drawn limb lengths, with legs that are nearly alike made alike: designers give an animal four equal legs."""
+    goal = np.array([e.length for e in tree.limbs], float)
+    roles, sym = getattr(tree, "roles", None) or {}, tree.symmetry
+    if not sym:
+        return goal
+    for role in ("leg",):
+        ks = [k for n, a, b in sym.pairs for k in (tree.limb_between(n, a), tree.limb_between(n, b)) if roles.get(k) == role]
+        if len(ks) > 2:
+            for k in list(ks):
+                near = [j for j in ks if abs(math.log(tree.limbs[j].length / tree.limbs[k].length)) < .22]
+                goal[k] = np.mean([tree.limbs[j].length for j in near])
+    return goal
+
+
+def _pieces(tree):
+    """How many straight pieces each limb was drawn with.  Every piece needs a square of its own to bend."""
+    if getattr(tree, "pieces", None) is None or len(tree.pieces) != len(tree.limbs):
+        from .shapes import simplify
+        tree.pieces = []
+        for e in tree.limbs:
+            d = np.diff(simplify(e.points, .06 * e.length), axis=0)
+            a = np.arctan2(d[:, 1], d[:, 0])
+            tree.pieces.append(1 + int((np.abs((np.diff(a) + math.pi) % (2 * math.pi) - math.pi) > math.radians(25)).sum()))
+        tree.pieces = np.array(tree.pieces)
+    return tree.pieces
+
+
+def _unlike(cells, goal, tree, M):
+    """How far a set of limb lengths is from a big figure with the right proportions; 0 is ideal."""
+    goal, cells = np.asarray(goal, float), np.asarray(cells, float)
+    s = cells @ goal / (goal @ goal)                    # the best common scale
+    off = np.abs(cells - goal * s).sum() / cells.sum()
+    worst = np.abs(np.log(cells / np.maximum(goal * s, .7))).max()
+    stiff = np.maximum(0, _pieces(tree) - cells).sum()  # knees that would be lost
+    return 4 * off + .06 * stiff + .25 * worst - 1.1 * s * tree.D.max() / (2 * M)
+
+
+def _rounded(size, s, twin, tree, axis, partner, M):
+    """Whole numbers of cells for limbs of relative size `size` at scale s."""
+    tip = np.array([1 in (len(tree.adj[e.u]), len(tree.adj[e.v])) for e in tree.limbs])
+    cells = np.maximum(np.where(tip, 2, 1), np.rint(size * s)).astype(int)
+    if twin:
+        cells = np.array([max(cells[k], cells[twin[k]]) for k in range(len(cells))])
+    return cells
+
+
+def _try_layout(tree, M, partner, axis, seed, goal, tests=14, want=3):
+    rng = np.random.default_rng(seed)
+    n, G = len(tree.leaves), 2 * M
+    goal = np.array([e.length for e in tree.limbs] if goal is None else goal, float)
+    D0 = np.zeros((n, n))
+    for (i, j), path in tree.paths.items():
+        D0[i, j] = sum(goal[tree.limb_between(a, b)] for (a, _), (b, _) in zip(path, path[1:]))
+    full = D0.max()
+    lay = _Layout(n, partner, axis)
+    ring = np.array([[.5 + .5 * math.cos(a), .5 + .5 * math.sin(a)] for a in np.arange(n) * 2 * math.pi / n])
+    found = _biggest(lay, D0 / full, [ring], rng, 40)
+    if not found:
+        return []
+    size = goal / full
+    twin = _twin_limbs(tree, partner) if partner else None
+    top = found[0][0] * G                               # cells along the longest way through the figure
+    starts = [P for _, P in found[:5]]
+    pool = {}
+    for s in np.linspace(.12, 1.15, 104) * top:
+        cells = _rounded(size, s, twin, tree, axis, partner, M)
+        even = 2 * np.maximum(1, np.rint(cells / 2 + 1e-6)).astype(int)
+        # on a fine grid steps of two squares are exact enough, and fold with far fewer creases
+        for c in (even if M >= 16 else cells, 2 * np.maximum(1, np.rint(size * s / 2)).astype(int) if not twin else even):
+            for v in [c] + ([_level(c, tree, partner, k) for k in (-1, 1)] if axis == "book" else []):
+                if v is not None and v.min() >= 1 and tuple(v) not in pool:
+                    pool[tuple(v)] = _unlike(v, goal, tree, M)
+    out, spent, floor = [], 0, None
+    for key in sorted(pool, key=pool.get):
+        cells = np.array(key)
+        L = _tip_distances(tree, cells)
+        if L.max() > 1.12 * top + 1 or floor is not None and (cells >= floor).all():
+            continue
+        odds = _classes(tree, cells, axis, partner, M)
+        if not odds:
+            continue
+        spent += 1
+        Q = None
+        for m, P in _biggest(lay, L / L.max(), starts, rng, 8)[:4]:
+            if m * G > .93 * L.max():
+                Q = next((q for q in (_snap(lay, L, G, P, odd) for odd in odds) if q is not None), None)
+                if Q is not None:
+                    break
+        if Q is not None:
+            out.append((Q, cells, float(cells @ goal / (goal @ goal)) / 2))
+            starts = [Q / G] + starts[:5]
+            if len(out) == want:
+                break
+        elif floor is None or cells.sum() < floor.sum():
+            floor = cells                               # anything longer won't fit either
+        if spent >= tests and out or spent >= 4 * tests:
             break
     return out
 
 
-def _try_layout(tree, M, partner, axis, tries, seed):
-    rng = np.random.default_rng(seed)
-    n = len(tree.leaves)
-    D = tree.D / tree.D.max()
-    lay = _Layout(n, partner, axis)
-    ring = np.array([[.5 + .5 * math.cos(a), .5 + .5 * math.sin(a)] for a in np.arange(n) * 2 * math.pi / n])
-    found = _biggest(lay, D, [ring], rng, tries)
-    if not found:
+def _level(cells, tree, partner, step):
+    """Lengths whose tips on the axis all have one parity: an odd one out grows or shrinks by a cell."""
+    on = [i for i, j in enumerate(partner) if i == j]
+    if len(on) < 2:
         return None
-    size = np.array([e.length for e in tree.limbs]) / tree.D.max()
-    twin = _twin_limbs(tree, partner) if partner else None
-
-    def fits(s, starts, tries):
-        """A layout at scale s, searched with the rounded lengths that will really be folded."""
-        lengths = np.maximum(1, np.rint(size * s)).astype(int)
-        if twin:
-            lengths = np.array([max(lengths[k], lengths[twin[k]]) for k in range(len(lengths))])
-        L = _tip_distances(tree, lengths)
-        for m, P in _biggest(lay, L / L.max(), starts, rng, tries)[:6]:
-            if m * M > .9 * L.max():
-                Q = _snap(lay, L, M, P)
-                if Q is not None:
-                    return Q, lengths, s / tree.D.max()
+    cells = cells.copy()
+    L = _tip_distances(tree, cells)
+    odd = [i for i in on if L[on[0], i] % 2]
+    if not odd:
         return None
-
-    top = found[0][0] * M
-    starts = [P for _, P in found[:5]]
-    steps = np.linspace(.15, 1.15, 41)
-    low, high, best = 0, len(steps) - 1, None
-    while low <= high:                                  # bisect, then try a little above the answer
-        mid = (low + high) // 2
-        got = fits(top * steps[mid], starts, 10)
-        if got:
-            best, low = got, mid + 1
-            starts = [got[0] / M] + starts[:5]
-        else:
-            high = mid - 1
-    for q in range(low + 3, low - 1, -1):
-        if best and q < len(steps):
-            got = fits(top * steps[q], starts, 24)
-            if got:
-                return got
-    return best
+    few = odd if len(odd) * 2 <= len(on) else [i for i in on if i not in odd]
+    for i in few:
+        n = tree.leaves[i]
+        cells[tree.adj[n][0][1]] += step
+    return cells
 
 
 def _twin_limbs(tree, partner):
@@ -208,12 +308,14 @@ def _twin_limbs(tree, partner):
 class GridPattern:
     """Folded state on the half-unit lattice.
 
-    G = 2M cells a side.  Each cell is two triangles, split along the corners whose
+    points and cells (the length of every limb) are counted in cells; the sheet is G = 2M cells a side.
+    A limb may be an odd number of cells long.  Then the tips beyond it sit on odd grid lines, both
+    ways, so that all distances still agree.  Each cell is two triangles, split along the corners whose
     coordinates have equal parity; ridges can only run there.
     """
 
-    def __init__(self, tree, points, lengths, M, axis=None, partner=None, height=1):
-        self.tree, self.points, self.lengths = tree, np.asarray(points), np.asarray(lengths)
+    def __init__(self, tree, points, cells, M, axis=None, partner=None, height=1):
+        self.tree, self.points, self.cells = tree, np.asarray(points), np.asarray(cells)
         self.M, self.G, self.axis, self.partner = M, 2 * M, axis, partner
         self.height = height            # tallest pleat, in squares
         self._fold()
@@ -230,13 +332,13 @@ class GridPattern:
                 far[x] = (d, path)
                 for v, k in t.adj[x]:
                     if v != par:
-                        stack.append((v, x, d + 2 * int(self.lengths[k]), path + [v]))
+                        stack.append((v, x, d + int(self.cells[k]), path + [v]))
             return far
         far = {x: reach(x) for x in t.adj if len(t.adj[x]) > 2}
         self.root = min(far, key=lambda x: max(far[x][l][0] for l in t.leaves))
         R = [far[self.root][l] for l in t.leaves]
         X, Y = np.meshgrid(np.arange(G + 1), np.arange(G + 1), indexing="ij")
-        depth = np.array([R[i][0] - np.maximum(abs(X - 2 * self.points[i][0]), abs(Y - 2 * self.points[i][1])) for i in range(n)])
+        depth = np.array([R[i][0] - np.maximum(abs(X - self.points[i][0]), abs(Y - self.points[i][1])) for i in range(n)])
         self.owner = depth.argmax(0)
         self.depth = depth.max(0)
         # longest way out of the centre takes the spare paper
@@ -253,7 +355,7 @@ class GridPattern:
             steps, at = [], 0
             for a, b in zip(path, path[1:]):
                 k = t.limb_between(a, b)
-                steps.append((k, a, b, at, at + 2 * int(self.lengths[k])))
+                steps.append((k, a, b, at, at + int(self.cells[k])))
                 at = steps[-1][4]
             self.route.append(steps)
         self._embed()
@@ -272,7 +374,7 @@ class GridPattern:
             x, par = stack.pop()
             for v, k in t.adj[x]:
                 if v != par:
-                    xy[v] = xy[x] + dirs[x, v] * 2 * self.lengths[k]
+                    xy[v] = xy[x] + dirs[x, v] * self.cells[k]
                     stack.append((v, x))
         self.node_xy = xy
 
@@ -370,9 +472,14 @@ class GridPattern:
             near[a].add(b)
             near[b].add(a)
         far = {}
-        ring = {find((2 * int(p[0]), 2 * int(p[1]))) for p in self.points}
-        d = 0
-        while ring:
+        # paper counted from tips on odd lines is one step behind that from tips on even lines
+        odd = self.points[:, 0] % 2 == 1
+        late = odd if odd.sum() * 2 <= len(odd) else ~odd
+        first = {find((int(p[0]), int(p[1]))) for p in self.points[~late]}
+        ring, d = {find((int(p[0]), int(p[1]))) for p in self.points[late]}, -1
+        while ring or d < 1:
+            if d == 0:
+                ring |= first - set(far)
             for a in ring:
                 far[a] = d
             ring = {b for a in ring for b in near[a] if b not in far}
@@ -389,7 +496,7 @@ class GridPattern:
 
     def widths(self, k):
         """Greatest paper height along limb k, one number per grid line from its u end to its v end."""
-        n = 2 * int(self.lengths[k])
+        n = int(self.cells[k])
         out = np.zeros(n + 1, int)
         e = self.tree.limbs[k]
         for i in range(self.G + 1):
@@ -411,14 +518,14 @@ class GridPattern:
     def place(self, v):
         """The point of the figure where lattice vertex v lands, in a comparable form."""
         k, p, q, s = self.spot(*v)
-        full = 2 * int(self.lengths[k])
+        full = int(self.cells[k])
         if s in (0, full):
             return (q if s else p,)
         return (k, s if p < q else full - s)
 
     def _is_node(self, v):
         k, p, q, s = self.spot(*v)
-        return s in (0, 2 * int(self.lengths[k]))
+        return s in (0, int(self.cells[k]))
 
     def mirror(self, v):
         """The lattice point on the other side of the axis of symmetry."""
@@ -442,6 +549,15 @@ class GridPattern:
         tri = self.tris[k]
         v = max(tri, key=lambda q: self.pos[q])
         return self.spot(*v)[0], bool(min(self.depth[q] for q in tri) < 0)
+
+    def folds(self):
+        """About how many separate folds the pattern has, before mountains and valleys are known."""
+        runs = {}
+        for (a, b), (mv, role) in self.edges.items():
+            if mv == "?":
+                d = (b[0] - a[0], b[1] - a[1])
+                runs.setdefault((d, a[0] * d[1] - a[1] * d[0]), {})[a] = b
+        return sum(sum(a not in ends for a in step) for step in runs.values() for ends in (set(step.values()),))
 
     def creases(self, blind=False):
         """Creases joined into straight runs: [(a, b, mv, role)].
@@ -473,7 +589,7 @@ class GridPattern:
         end = []
         for v in V:
             k, p, q, s = self.spot(*v)
-            t = s / (2 * int(self.lengths[k]))
+            t = s / (int(self.cells[k]))
             end.append([*(self.node_xy[p] * (1 - t) + self.node_xy[q] * t), float(self.z[v])])
         end = np.array(end)
         flat -= flat.mean(0)

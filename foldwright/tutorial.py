@@ -108,7 +108,7 @@ class GridPlan(Plan):
         thick = None
         if t.girth:                                     # drawn thickness, in squares, at every grid line
             thick = []
-            for row, h in zip(t.girth, (2 * int(q) for q in g.lengths)):
+            for row, h in zip(t.girth, (int(q) for q in g.cells)):
                 thick.append(np.interp(np.linspace(0, 1, h + 1), [a for a, _ in row], [b * scale * 2 for _, b in row]))
         drawn = np.array([e.length for e in t.limbs]) * scale
         self.model = m = Model(g, thick, 2 * drawn)
@@ -123,7 +123,7 @@ class GridPlan(Plan):
         self.creases = g.creases()
         self.diagonals = [c for c in g.creases(blind=True) if c[3] == "ridge"]
         self.region = [g.limb_of(k) for k in range(len(g.tris))]
-        kept = np.array([m.short.get(k, 2 * g.lengths[k]) / 2 for k in range(len(t.limbs))])
+        kept = np.array([m.short.get(k, g.cells[k]) / 2 for k in range(len(t.limbs))])
         self.match = 1 - np.abs(kept - drawn).sum() / max(kept.sum(), drawn.sum())
         self._shapes, self._frames = {}, None
         pts = self.shape()[0].reshape(-1, 3)
@@ -283,7 +283,7 @@ class GridPlan(Plan):
                         "sheet", {"grid": G, "numbers": True, "old": list(range(len(self.creases))), "tips": True}))
         # gather the paper limb by limb: big limbs first, then what branches off them
         seen = []
-        size = lambda k: -g.lengths[k]
+        size = lambda k: -g.cells[k]
         for k in sorted({min(self.group(k)) for k in range(len(t.limbs))},
                         key=lambda k: (k not in self.model.core, not any(len(t.adj[n]) == 1 and n in self.model.on for n in (t.limbs[k].u, t.limbs[k].v)), order.get(k, 0), size(k))):
             ks = self.group(k)
@@ -296,7 +296,7 @@ class GridPlan(Plan):
             where = (f"The coloured paper becomes {self.both_name(k)}. " if tipn is None else
                      f"The coloured square from {lo[0]},{lo[1]} to {hi[0]},{hi[1]} becomes {self.both_name(k)}. ".replace("square", "paper" if hi[0] - lo[0] != hi[1] - lo[1] else "square"))
             if tipn is not None:
-                p = tuple(int(q) * 2 for q in g.points[t.leaves.index(tipn)])
+                p = tuple(int(q) for q in g.points[t.leaves.index(tipn)])
                 how = (f"Its tip is the point {p[0]},{p[1]}. Pinch the red lines that lead to the tip and push the blue lines between them down, "
                        "like closing an umbrella. The paper gathers into a pointed strip.")
             else:
@@ -313,7 +313,7 @@ class GridPlan(Plan):
             if "′" in self.letter[n]:
                 continue
             k = t.adj[n][0][1]
-            rows.append(f"•  {self.both_name(k)}: {2 * g.lengths[k]} squares long, {2 * g.lengths[k] * self.cell:.1f} cm")
+            rows.append(f"•  {self.both_name(k)}: {g.cells[k]} squares long, {g.cells[k] * self.cell:.1f} cm")
         out.append(Step("Lay the figure flat", "Swing the limbs left or right, like pages of a book, until the model lies flat. You should count:\n" + "\n".join(rows),
                         "finish", {"done": 0, "slim": 0.0}))
         thin, marks = [], []
@@ -327,7 +327,7 @@ class GridPlan(Plan):
                             + "\n".join(dict.fromkeys(thin)) + "\nAnything not listed keeps its full depth.", "finish", {"done": 0, "slim": 1.0, "mark": marks}))
         if self.model.short:
             rows = {min(self.both(k)): f"•  {self.both_name(k)}: keep {self.model.short[k] * self.cell:.1f} cm, "
-                    f"fold {(2 * g.lengths[k] - self.model.short[k]) * self.cell:.1f} cm inside" for k in sorted(self.model.short, reverse=True)}
+                    f"fold {(g.cells[k] - self.model.short[k]) * self.cell:.1f} cm inside" for k in sorted(self.model.short, reverse=True)}
             out.append(Step("Shorten the small tips", "The grid can't make tips this small, so they came out longer than you drew them. Open each one a little, "
                             "push the end back inside itself and flatten:\n" + "\n".join(rows.values()), "finish", {"done": 0, "mark": sorted(self.model.short)}))
         turned = [self.tip(n) for n in t.leaves if n in self.flip]

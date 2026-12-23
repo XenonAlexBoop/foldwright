@@ -43,6 +43,10 @@ class _Matcher:
         if key in self.memo:
             return self.memo[key]
         t = self.t
+        ra, rb = (t.said.get(t.limb_between(p, q)) for p, q in ((pa, a), (pb, b)))
+        if ra and rb and ra != rb:                      # a wing is never the twin of a leg
+            self.memo[key] = None
+            return None
         la, lb = _length(t, pa, a), _length(t, pb, b)
         ka = [n for n, _ in t.adj[a] if n != pa]
         kb = [n for n, _ in t.adj[b] if n != pb]
@@ -175,7 +179,8 @@ def find(t, pair=None, single=None, limit=0.14, line=None):
                 bend += 1 - np.cos(t._angle(a, b) - t._angle(b, c))
             for n in path:                              # wings lie opposite each other; so do head and tail
                 facing = sum(np.cos(t._angle(n, a) - t._angle(n, b)) < -.75 for m, a, b in pairs if m == n)
-                cost += 0.15 * t.total * max(0, facing - 1)
+                if sum(m == n for m, _, _ in pairs) <= 2:   # with more limbs, as on an insect, it says nothing
+                    cost += 0.15 * t.total * max(0, facing - 1)
             score = cost - 0.06 * length + 0.1 * t.total * bend
             if best is None or score < best[0]:
                 best = (score, Symmetry(path, twin, off / t.total, pairs, alone))
@@ -278,4 +283,5 @@ def arrange(t, sym):
         limbs.append(Limb(e.u, e.v, e.points.copy(), (e.length + f.length) / 2))
     out = Tree(dict(t.pos), limbs, dict(t.names), order)
     out.symmetry, out.dropped, out.girth = sym, t.dropped, t.girth
+    out.roles, out.sure, out.said, out.factor, out.kind = t.roles, t.sure, t.said, t.factor, t.kind
     return out

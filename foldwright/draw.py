@@ -382,7 +382,7 @@ FAST = False                    # draw quickly while something moves
 LIGHT = np.array([-.42, .62, .66])
 
 
-def paper(p, rect, tris, face, u=1.0, margin=42.0, white=(), dim=(), lines=True, box=None):
+def paper(p, rect, tris, face, u=1.0, margin=42.0, white=(), dim=(), lines=True, box=None, tally=None):
     """Draw triangles as real paper with hidden surfaces removed.
 
     tris: (n, 3, 3) already turned towards the viewer, counter-clockwise on the front.
@@ -431,6 +431,10 @@ def paper(p, rect, tris, face, u=1.0, margin=42.0, white=(), dim=(), lines=True,
         win = (l1 >= e) & (l2 >= e) & (l1 + l2 <= 1 - e) & (z > Z[j0:j1, i0:i1])
         Z[j0:j1, i0:i1][win] = z[win]
         I[j0:j1, i0:i1][win] = k
+    if tally is not None:                               # how much of the picture shows the back of the paper
+        seen = I[I >= 0]
+        tally.append(float((n[seen, 2] < 0).mean()) if len(seen) else 0.0)
+        return fr
     light = LIGHT / np.linalg.norm(LIGHT)
     up = np.where(n[:, 2:3] < 0, -n, n)
     glow = np.clip(up @ light, 0, 1)
@@ -559,6 +563,19 @@ def finished(p, rect, plan, spin=None, u=1.0, thumb=False, labels=True, done=Non
         k = plan.tree.adj[n][0][1]
         spots.append((at, at - Q[limb == k][:, :, :2].mean((0, 1)), plan.tree.names.get(n) or plan.letter[n]))
     _labels(p, fr, rect, spots, u)
+
+
+def back_showing(plan):
+    """Share of the finished figure where the back of the paper shows, over a few views."""
+    T, _, face, _ = plan.shape(None, plan.pose)
+    im = QImage(260, 200, QImage.Format_RGB32)
+    p, out = QPainter(im), []
+    for yaw, pitch in (STAND_SPIN if plan.pose > 2 else FINISH_SPIN, (0, 0), (-.6, -.5)):
+        Ry = np.array([[math.cos(yaw), 0, -math.sin(yaw)], [0, 1, 0], [math.sin(yaw), 0, math.cos(yaw)]])
+        Rx = np.array([[1, 0, 0], [0, math.cos(pitch), -math.sin(pitch)], [0, math.sin(pitch), math.cos(pitch)]])
+        paper(p, QRectF(0, 0, 260, 200), (T - T.mean((0, 1))) @ (Rx @ Ry).T, face, 1.0, 6, tally=out)
+    p.end()
+    return sum(out) / len(out)
 
 
 def step(p, rect, plan, s, u=1.0, t=1.0, spin=None):

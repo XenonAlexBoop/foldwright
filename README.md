@@ -55,12 +55,14 @@ With [Python 3.10 or newer](https://www.python.org/downloads/), [download the so
 | ![Draw screen](docs/img/step-draw.png) | ![Choose screen](docs/img/step-choose.png) | ![Fold screen](docs/img/step-fold.png) |
 
 1. **Draw.** Two ways:
-   - *Stick figure:* each stroke is a limb and a circle is a head. The *Body thickness* slider sets how chunky it gets. Double-click a tip to make just that limb thicker or thinner.
+   - *Stick figure:* each stroke is a limb and a circle is a head. The *Body thickness* slider sets how chunky it gets. The app guesses what every limb is (head, leg, wing, abdomen, branch...) and shows on your drawing how thick each one will be. Right-click a limb to correct it, or use the *Label* tool and drag its edge.
    - *Shape:* draw the body, each leg, each fin and the tail as separate outlines. They may overlap. The app uses their real thickness.
 
    The app marks the axis of symmetry and gives both limbs of a pair the same number. If it guessed wrong, pick the *Symmetry* tool and drag a line along the body: that becomes the axis. Or click a limb to pair it with another one, make a mirrored copy, or keep it on the axis. You can also choose the front and back colour of your paper.
+   *Tidy up my drawing* straightens the body and makes both halves match.
+
    Under *Complexity* you decide how hard it gets. The app starts from what your paper allows (16 × 16 squares on a 20 cm sheet) and you can pick a coarser or finer grid. A slider sets how many limb ends to fold; the ones left out turn pale in your drawing.
-2. **Choose.** Compare the options: the axis of symmetry corner to corner or edge to edge, and a coarser grid with fewer folds when the figure fits on one.
+2. **Choose.** Compare the options: the axis of symmetry corner to corner or edge to edge, and a coarser grid with fewer folds when the figure fits on one. *Look for an easier version* compares dozens of slightly different versions in two or three minutes and keeps the one that folds best.
 3. **Fold.** Every folding step is animated. Fold the grid, add the diagonals, gather the limbs, then bend them into the pose one at a time. Insects and other figures seen from above end up standing on their legs. Scroll on a diagram to zoom in. *Save or print* gives you a PDF tutorial, a full-size template to fold directly on, and a FOLD file for https://origamisimulator.org
 
 New to origami? Start with the **Bird** example and its 8 × 8 grid.
@@ -86,4 +88,4 @@ For drawn shapes it first finds the centre lines of the shape and treats those a
 
 ## Files
 
-`foldwright/engine.py` reading the drawing · `grid.py` placement and creases · `layers.py` stacking check · `shapes.py` outlines · `symmetry.py` axis and pairs · `parts.py` separate outlines and thickness · `model.py` finished figure · `simulate.py` folding animation · `figure.py` drawing · `tutorial.py` steps · `draw.py` pictures and PDFs · `update.py` updates · `app.py` window · `tests/` checks
+`foldwright/engine.py` reading the drawing · `grid.py` placement and creases · `layers.py` stacking check · `shapes.py` outlines · `symmetry.py` axis and pairs · `parts.py` separate outlines and thickness · `roles.py` what each limb is · `model.py` finished figure · `simulate.py` folding animation · `figure.py` drawing · `tutorial.py` steps · `draw.py` pictures and PDFs · `update.py` updates · `app.py` window · `tests/` checks

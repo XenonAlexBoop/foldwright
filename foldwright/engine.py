@@ -32,6 +32,8 @@ class Tree:
     symmetry = None
     girth = None                # per limb: [(share of the way from u to v, drawn thickness)]
     dropped = ()
+    kind = "none"
+    roles, sure, said, factor = {}, frozenset(), {}, {}     # what the limbs are, see roles.py
 
     def __post_init__(self):
         self._finish()
@@ -102,6 +104,7 @@ class Tree:
         t = Tree(dict(self.pos), [Limb(e.u, e.v, e.points.copy(), e.length) for e in self.limbs], dict(self.names),
                  self.order)
         t.symmetry, t.dropped, t.girth = self.symmetry, self.dropped, self.girth
+        t.roles, t.sure, t.said, t.factor, t.kind = self.roles, self.sure, self.said, self.factor, self.kind
         return t
 
 

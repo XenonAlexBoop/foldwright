@@ -153,10 +153,10 @@ class GridPlan(Plan):
         """Has the folding been simulated yet?"""
         return self._frames is not None
 
-    def frames(self, stop=lambda: False):
+    def frames(self, stop=lambda: False, patience=40.0):
         """(mesh, times, shapes): how the sheet closes.  Takes a while the first time."""
         if self._frames is None:
-            got = simulate.fold(self.g, stop=stop)
+            got = simulate.fold(self.g, patience, stop)
             if stop():
                 return got
             self._frames = got
@@ -317,14 +317,14 @@ class GridPlan(Plan):
         out.append(Step("Lay the figure flat", "Swing the limbs left or right, like pages of a book, until the model lies flat. You should count:\n" + "\n".join(rows),
                         "finish", {"done": 0, "slim": 0.0}))
         thin, marks = [], []
-        for k in sorted({min(self.both(k)) for k in range(len(t.limbs))} - self.model.core, key=lambda k: order.get(k, 0)):
+        for k in sorted({min(self.both(k)) for k in range(len(t.limbs))}, key=lambda k: order.get(k, 0)):
             wide, goal = self.model.have[k].max(), max(1, round(float(np.percentile(self.model.want[k], 80))))
             if wide >= goal + 1:
                 thin.append(f"•  {self.both_name(k)}: from {wide:.0f} to {goal} square{'s' * (goal != 1)} wide")
                 marks += self.both(k)
         if thin:
             out.append(Step("Slim the limbs", "These flaps came out wider than you drew them. Fold their long edges inwards along the grid creases, the same on both sides:\n"
-                            + "\n".join(thin) + "\nThe rest of the body keeps its full depth.", "finish", {"done": 0, "slim": 1.0, "mark": marks}))
+                            + "\n".join(dict.fromkeys(thin)) + "\nAnything not listed keeps its full depth.", "finish", {"done": 0, "slim": 1.0, "mark": marks}))
         if self.model.short:
             rows = {min(self.both(k)): f"•  {self.both_name(k)}: keep {self.model.short[k] * self.cell:.1f} cm, "
                     f"fold {(2 * g.lengths[k] - self.model.short[k]) * self.cell:.1f} cm inside" for k in sorted(self.model.short, reverse=True)}

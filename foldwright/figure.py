@@ -19,7 +19,8 @@ class Figure:
         self.edges = []         # [a, b]
         self.names = {}
         self.flip = set()       # tips that show the back colour
-        self.thick = {}         # tip -> how much thicker than usual its limb is
+        self.tags = {}          # bone (a, b), a < b -> [role or None, how much thicker than usual]
+        self.kind = "auto"      # what the whole drawing is, see roles.KINDS
         self.twins = []         # pairs of tips the person set
         self.alone = set()      # tips the person keeps on the axis
         self._next = 0
@@ -41,6 +42,18 @@ class Figure:
                     seen.add(m)
                     stack.append(m)
         return seen
+
+    def chain(self, n):
+        """Bones from tip n to the next junction."""
+        out, prev = [], None
+        while True:
+            nxt = [m for m in self.neighbours(n) if m != prev]
+            if len(nxt) != 1 or len(out) > len(self.edges):
+                return out
+            out.append(tuple(sorted((n, nxt[0]))))
+            prev, n = n, nxt[0]
+            if len(self.neighbours(n)) != 2:
+                return out
 
     def tips(self):
         return [n for n in self.nodes if len(self.neighbours(n)) == 1]
@@ -73,6 +86,10 @@ class Figure:
             if math.hypot(self.nodes[n][0] - q[0], self.nodes[n][1] - q[1]) < 6:
                 return n
         n = self._add(*q)
+        tag = self.tags.pop(tuple(sorted(e)), None)
+        if tag:                                         # both halves stay what they were
+            for m in e:
+                self.tags[tuple(sorted((m, n)))] = list(tag)
         self.edges.remove(e)
         self.edges += [[e[0], n], [n, e[1]]]
         return n
@@ -175,7 +192,8 @@ class Figure:
                 del self.nodes[k]
         self.names = {k: v for k, v in self.names.items() if k in self.nodes}
         self.flip &= set(self.nodes)
-        self.thick = {k: v for k, v in self.thick.items() if k in self.nodes}
+        left = {tuple(sorted(e)) for e in self.edges}
+        self.tags = {k: v for k, v in self.tags.items() if k in left}
         self.alone &= set(self.nodes)
         self.twins = [t for t in self.twins if t[0] in self.nodes and t[1] in self.nodes]
         return True
@@ -215,7 +233,7 @@ class Figure:
     def to_json(self):
         return {"nodes": {str(k): v for k, v in self.nodes.items()}, "edges": self.edges,
                 "names": {str(k): v for k, v in self.names.items()}, "flip": sorted(self.flip), "twins": self.twins, "alone": sorted(self.alone),
-                "thick": {str(k): v for k, v in self.thick.items()}}
+                "tags": [[a, b, *v] for (a, b), v in self.tags.items()], "kind": self.kind}
 
     @classmethod
     def from_json(cls, d):
@@ -227,14 +245,21 @@ class Figure:
         g.names = {int(k): str(v) for k, v in d.get("names", {}).items()}
         g.flip = {int(k) for k in d.get("flip", [])}
         g.twins = [[int(a), int(b)] for a, b in d.get("twins", [])]
-        g.thick = {int(k): min(4.0, max(.25, float(v))) for k, v in d.get("thick", {}).items()}
+        g.kind = str(d.get("kind", "auto"))
+        bones = {tuple(sorted(e)) for e in g.edges}
+        for a, b, role, size in d.get("tags", []):
+            if tuple(sorted((a, b))) in bones:
+                g.tags[tuple(sorted((int(a), int(b))))] = [role, min(4.0, max(.25, float(size)))]
+        for n, size in d.get("thick", {}).items():      # drawings saved by version 4.5
+            for e in g.chain(int(n)):
+                g.tags[e] = [None, min(4.0, max(.25, float(size)))]
         g.alone = {int(k) for k in d.get("alone", [])}
         g._next = max(g.nodes, default=0)
         return g
 
 
-def _make(nodes, edges, names, thick=None):
-    return Figure.from_json({"nodes": {k: (list(v) + [0])[:3] for k, v in nodes.items()}, "edges": edges, "names": names, "thick": thick or {}})
+def _make(nodes, edges, names, kind="auto"):
+    return Figure.from_json({"nodes": {k: (list(v) + [0])[:3] for k, v in nodes.items()}, "edges": edges, "names": names, "kind": kind})
 
 
 FIGURES = {
@@ -243,7 +268,7 @@ FIGURES = {
                     {}),
     "Mantis": _make({1: (-243, -114), 2: (-198, -93), 3: (-120, -57), 4: (15, 7), 5: (233, 110), 6: (-241, -73), 7: (-210, -139), 8: (-80, 14), 9: (-163, 15), 10: (-210, -50), 11: (-40, -70), 12: (-92, -135), 13: (-173, -130), 14: (-38, 53), 15: (-125, 58), 16: (-160, 89), 17: (17, -63), 18: (-35, -133), 19: (-34, -180), 20: (32, 93), 21: (60, 162), 22: (28, 200), 23: (91, -35), 24: (163, -57), 25: (172, -106), 26: (189, 175), 27: (256, 34)},
                     [[1, 2], [2, 3], [3, 4], [4, 5], [2, 6], [2, 7], [3, 8], [8, 9], [9, 10], [3, 11], [11, 12], [12, 13], [4, 14], [14, 15], [15, 16], [4, 17], [17, 18], [18, 19], [4, 20], [20, 21], [21, 22], [4, 23], [23, 24], [24, 25], [4, 26], [4, 27]],
-                    {1: 'head', 5: 'abdomen'}, {5: 3.2, 26: 2.8, 27: 2.8, 10: 2.4, 13: 2.4, 22: 1.5, 25: 1.5, 16: 1.5, 19: 1.5, 6: 2.0, 7: 2.0, 1: 1.8}),
+                    {1: 'head', 5: 'abdomen'}, "insect"),
     "Person": _make({1: (0, 60), 2: (0, -70), 3: (0, -135, 32), 4: (-75, -20), 5: (-120, 30), 6: (75, -20), 7: (120, 30),
                      8: (-55, 200), 9: (55, 200)},
                     [[1, 2], [2, 3], [2, 4], [4, 5], [2, 6], [6, 7], [1, 8], [1, 9]],

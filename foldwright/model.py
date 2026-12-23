@@ -147,10 +147,13 @@ class Model:
                 k = t.limb_between(n, v)
                 turn = sum(abs(math.degrees(self.rel[k, q])) for q in range(1, len(self.seg[k])))
                 count = len(self.seg[k])
-                if len(t.adj[v]) > 1 or count < 2 or turn < 25:
+                role = t.roles.get(k)
+                if role == "leg" and count < 2:
+                    slope, legs = [-28.0], legs + 1
+                elif role and role not in ("leg", "claw", "arm") or not role and (len(t.adj[v]) > 1 or count < 2 or turn < 25):
                     slope = [9.0] * count
-                elif turn > 170:
-                    slope = [24.0] + [16.0] * (count - 2) + [-12.0]
+                elif role in ("claw", "arm") or not role and turn > 170:
+                    slope = [24.0] + [16.0] * (count - 2) + [-12.0] * (count > 1)
                 else:
                     slope, legs = [30.0] + [-12.0] * (count - 2) + [-58.0], legs + 1
                 rise.update({(k, q): math.radians(x) for q, x in enumerate(slope)})

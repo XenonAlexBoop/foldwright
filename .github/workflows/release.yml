@@ -1,10 +1,11 @@
 # To publish a new version, change the number in the VERSION file.
+# A branch named try-something is built and tested the same way, and nothing is published.
 # Builds one self-contained program per system: Python and every library are inside.
 name: Build and release
 
 on:
   push:
-    branches: [main]
+    branches: [main, "try-*"]
     paths: [VERSION]
 
 permissions:
@@ -41,16 +42,23 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          pyinstaller --noconfirm --onedir --windowed --name Foldwright --collect-all pysat --icon foldwright/icon.ico --add-data "foldwright/icon.png;foldwright" --add-data "VERSION;foldwright" run.py
+          $v = (Get-Content VERSION).Trim()
+          pyinstaller --noconfirm --onedir --windowed --name Foldwright --contents-directory "_internal-$v" --collect-all pysat --icon foldwright/icon.ico --add-data "foldwright/icon.png;foldwright" --add-data "VERSION;foldwright" run.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y | Out-Null }
-          & $iscc "/DVersion=$((Get-Content VERSION).Trim())" packaging/windows.iss
+          & $iscc "/DVersion=$v" packaging/windows.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Install, run, close, upgrade and uninstall it (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./tests/windows_installer.ps1
+      - name: Update from older versions while everything goes wrong (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./tests/windows_update.ps1
 
       - name: Build (Mac)
         if: runner.os == 'macOS'
@@ -84,6 +92,7 @@ jobs:
           name: ${{ matrix.file }}
           path: ${{ matrix.file }}
       - name: Publish (Windows opens the release, the others add to it when they are ready)
+        if: github.ref == 'refs/heads/main'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

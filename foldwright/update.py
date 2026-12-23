@@ -118,8 +118,10 @@ class Updater(QObject):
 
     @staticmethod
     def install(path):
-        """Start the installer; it waits for the app to close and opens it again afterwards."""
-        ok = QProcess.startDetached(path, ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/RELAUNCH=1"])
+        """Start the installer; it waits for the app to close and opens it again afterwards.
+
+        If something goes wrong it says so, and the old version stays."""
+        ok = QProcess.startDetached(path, ["/SILENT", "/NORESTART", "/CURRENTUSER", "/RELAUNCH=1"])
         return ok[0] if isinstance(ok, tuple) else bool(ok)
 
 

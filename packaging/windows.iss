@@ -116,7 +116,7 @@ begin
     repeat
       if (Pos('_internal', F.Name) = 1) and (F.Name <> '_internal-{#Version}') then
         DelTree(Dir + F.Name, True, True, True)
-      else if Pos('Foldwright-old-', F.Name) = 1 then
+      else if (Pos('Foldwright-old-', F.Name) = 1) or ((Pos('is-', F.Name) = 1) and (ExtractFileExt(F.Name) = '.tmp')) then
         DeleteFile(Dir + F.Name);
     until not FindNext(F);
   finally

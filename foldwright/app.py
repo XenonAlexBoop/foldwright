@@ -1230,4 +1230,8 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--self-test":
         self_test(app, w, sys.argv[2])
         return
+    if "--busy" in sys.argv:                            # used by the build: be closed in the middle of a search
+        w.canvas.figure = copy.deepcopy(FIGURES["T. rex"])
+        w._drawing_changed()
+        QTimer.singleShot(200, w.compute)
     sys.exit(app.exec())

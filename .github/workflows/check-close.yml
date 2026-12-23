@@ -1,0 +1,23 @@
+name: Check closing on Windows
+on:
+  push:
+    branches: [check-close]
+jobs:
+  look:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt pyinstaller pillow
+      - shell: pwsh
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          pyinstaller --noconfirm --onefile --windowed --name Foldwright --collect-all pysat --icon foldwright/icon.ico --add-data "foldwright/icon.png;foldwright" --distpath one run.py 2>$null
+          foreach ($v in "v3.0.0","v4.0.2") {
+            gh release download $v -p Foldwright.exe -D "rel-$v"
+            1..3 | ForEach-Object { ./tests/windows_close.ps1 -Exe "rel-$v/Foldwright.exe" -Name "$v idle $_" -Report }
+          }
+          1..3 | ForEach-Object { ./tests/windows_close.ps1 -Exe one/Foldwright.exe -Arg "--busy" -Wait (3 * $_) -Name "one file, searching $_" -Report }
+          ./tests/windows_close.ps1 -Exe one/Foldwright.exe -Arg "--busy" -Wait 90 -Name "one file, search finished" -Report

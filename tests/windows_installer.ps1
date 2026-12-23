@@ -13,7 +13,7 @@ $p = Start-Process "$app\Foldwright.exe" -WorkingDirectory $env:RUNNER_TEMP -Arg
 if (-not $p.WaitForExit(240000)) { $p.Kill(); throw "The program did not finish" }
 "self-test: " + (Get-Content "$env:RUNNER_TEMP\selftest\ok.txt")
 1..3 | ForEach-Object { & "$here\windows_close.ps1" -Exe "$app\Foldwright.exe" -Name "installed, idle $_" }
-foreach ($w in 2, 5, 10, 20) { & "$here\windows_close.ps1" -Exe "$app\Foldwright.exe" -Arg "--busy" -Wait $w -Name "installed, searching ${w}s" }
+foreach ($w in 1, 2, 2, 3, 3, 4, 5, 7, 10, 20) { & "$here\windows_close.ps1" -Exe "$app\Foldwright.exe" -Arg "--busy" -Wait $w -Name "installed, searching ${w}s" }
 & "$here\windows_close.ps1" -Exe "$app\Foldwright.exe" -Arg "--busy" -Wait 100 -Name "installed, search finished"
 $env:PATH = $old
 # upgrade while the program is open: the installer closes it

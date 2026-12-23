@@ -1454,7 +1454,22 @@ class Window(QMainWindow):
         e.accept()
         if self.worker is not None:                     # a long search must not keep the program alive
             self.hide()
-            os._exit(0)
+            leave()
+
+
+def leave(code=0):
+    """End this process at once.
+
+    On Windows an ordinary exit lets every library clean up first, and that can wait forever for
+    a lock held by the search that was just cut off.  The program would stay behind, unseen.
+    """
+    if sys.platform == "win32":
+        import ctypes
+        k = ctypes.WinDLL("kernel32")
+        k.GetCurrentProcess.restype = ctypes.c_void_p
+        k.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        k.TerminateProcess(k.GetCurrentProcess(), code)
+    os._exit(code)
 
 
 def make_app():
@@ -1511,4 +1526,4 @@ def main():
         w.canvas.figure = copy.deepcopy(FIGURES["T. rex"])
         w._drawing_changed()
         QTimer.singleShot(200, w.compute)
-    sys.exit(app.exec())
+    leave(app.exec())

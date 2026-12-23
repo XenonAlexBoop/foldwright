@@ -10,14 +10,14 @@ import traceback
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, QStandardPaths, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPalette, QPixmap, QPolygonF, QShortcut
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFrame,
                                QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu,
                                QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QStackedWidget,
                                QVBoxLayout, QWidget)
 
-from . import draw, engine, grid, parts, shapes, symmetry
+from . import draw, engine, grid, parts, shapes, symmetry, update
 from .draw import COLOUR, GROUND, INK, LINE, SOFT, WHITE, pen
 from .figure import FIGURES, SHAPES, Figure
 from .tutorial import GridPlan, OutlinePlan
@@ -30,6 +30,7 @@ QWidget#bar QLabel { color: white; font-size: 17px; font-weight: 700; }
 QWidget#bar QPushButton { background: transparent; color: #AAB4C8; border: none; padding: 8px 14px; font-weight: 600; }
 QWidget#bar QPushButton:checked { color: white; border-bottom: 3px solid #EFBE4B; }
 QWidget#bar QPushButton:disabled { color: #5D6884; }
+QWidget#bar QPushButton[offer="true"] { background: #EFBE4B; color: #1E2740; border-radius: 6px; margin-bottom: 6px; }
 QWidget#bar QPushButton:focus { text-decoration: underline; }
 QLabel#h1 { font-size: 21px; font-weight: 700; }
 QLabel#h2 { font-size: 15px; font-weight: 700; }
@@ -672,6 +673,8 @@ class Window(QMainWindow):
             self.tabs.addButton(b, k)
             row.addWidget(b)
         row.addStretch()
+        self.update_btn = button(f"Version {update.VERSION}", self._update_click, tip="Look for a newer version")
+        row.addWidget(self.update_btn)
         col.addWidget(bar)
         self.pages = QStackedWidget()
         col.addWidget(self.pages)
@@ -683,6 +686,80 @@ class Window(QMainWindow):
         self.go(0)
         self._refresh()
         self.canvas.setFocus()
+
+    # -- updates
+    def watch_updates(self, feed=update.FEED):
+        """Ask GitHub quietly for a newer version; only say something if there is one."""
+        self.updater, self.asked, self.offer = update.Updater(self, feed), False, None
+        u = self.updater
+        u.found.connect(self._update_found)
+        u.current.connect(lambda: self._update_say("You have the newest version."))
+        u.failed.connect(self._update_say)
+        u.progress.connect(lambda p: self.update_btn.setText(f"Downloading… {p}%"))
+        u.ready.connect(self._update_ready)
+        u.check()
+
+    def _offer(self, text, on):
+        b = self.update_btn
+        b.setText(text)
+        b.setProperty("offer", "true" if on else "false")
+        b.style().unpolish(b)
+        b.style().polish(b)
+
+    def _update_found(self, version):
+        self.offer = version
+        self._offer(f"Update to {version}", True)
+        self.update_btn.setToolTip("Downloads the new version, installs it and opens your drawing again")
+        self.update_btn.setEnabled(True)
+
+    def _update_say(self, text):
+        self.update_btn.setEnabled(True)
+        self._offer(f"Update to {self.offer}" if self.offer else f"Version {update.VERSION}", bool(self.offer))
+        if self.asked:                                  # stay silent unless the person asked
+            QMessageBox.information(self, "Updates", text)
+        self.asked = False
+
+    def _update_click(self):
+        if not hasattr(self, "updater"):
+            self.watch_updates()
+        self.asked = True
+        if self.offer is None:
+            self.update_btn.setEnabled(False)
+            self.update_btn.setText("Looking…")
+            self.updater.check()
+        elif self.updater.start():
+            self.update_btn.setEnabled(False)
+            self._offer("Downloading… 0%", False)
+
+    def _update_ready(self, path):
+        try:
+            self.keep_drawing()
+        except OSError:
+            self._update_say("I couldn't keep your drawing, so I didn't update. Save it yourself and try again.")
+            return
+        if self.updater.install(path):
+            self.close()
+        else:
+            self._update_say("The installer didn't start. Nothing was changed.")
+
+    @staticmethod
+    def _kept():
+        return Path(QStandardPaths.writableLocation(QStandardPaths.AppDataLocation)) / "drawing-before-update.json"
+
+    def keep_drawing(self):
+        p = self._kept()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(self.drawing_text(), "utf-8")
+
+    def bring_back(self):
+        """Open the drawing that was on screen before an update."""
+        p = self._kept()
+        try:
+            text = p.read_text("utf-8")
+            p.unlink()
+            self.read_text(text)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
 
     # -- page 1
     def _draw_page(self):
@@ -1159,31 +1236,36 @@ class Window(QMainWindow):
         except OSError as e:
             QMessageBox.warning(self, "Not saved", str(e))
 
+    def drawing_text(self):
+        c = self.canvas
+        return json.dumps({"mode": c.mode, "figure": c.figure.to_json(), "outlines": c.outlines, "marks": c.marks})
+
+    def read_text(self, text):
+        """Show a saved drawing.  Raises ValueError, KeyError or TypeError if it isn't one."""
+        d = json.loads(text)
+        fig = Figure.from_json(d["figure"])
+        outs = [[(float(x), float(y)) for x, y in o] for o in d["outlines"]]
+        mode = "shape" if d["mode"] == "shape" else "stick"
+        self.canvas.snapshot()
+        self.canvas.figure, self.canvas.outlines = fig, outs
+        self.canvas.marks = d["marks"] if isinstance(d.get("marks"), dict) else {}
+        self.set_mode(mode)
+
     def save_drawing(self):
         path, _ = QFileDialog.getSaveFileName(self, "Save drawing", str(Path.home() / "figure.json"), "*.json")
         if path:
-            c = self.canvas
             try:
-                Path(path).write_text(json.dumps({"mode": c.mode, "figure": c.figure.to_json(), "outlines": c.outlines, "marks": c.marks}), "utf-8")
+                Path(path).write_text(self.drawing_text(), "utf-8")
             except OSError as e:
                 QMessageBox.warning(self, "Not saved", str(e))
 
     def open_drawing(self):
         path, _ = QFileDialog.getOpenFileName(self, "Open drawing", str(Path.home()), "*.json")
-        if not path:
-            return
-        try:
-            d = json.loads(Path(path).read_text("utf-8"))
-            fig = Figure.from_json(d["figure"])
-            outs = [[(float(x), float(y)) for x, y in o] for o in d["outlines"]]
-            mode = "shape" if d["mode"] == "shape" else "stick"
-        except (OSError, ValueError, KeyError, TypeError):
-            QMessageBox.warning(self, "Can't open this file", "This isn't a drawing saved from Foldwright, or it is damaged.")
-            return
-        self.canvas.snapshot()
-        self.canvas.figure, self.canvas.outlines = fig, outs
-        self.canvas.marks = d["marks"] if isinstance(d.get("marks"), dict) else {}
-        self.set_mode(mode)
+        if path:
+            try:
+                self.read_text(Path(path).read_text("utf-8"))
+            except (OSError, ValueError, KeyError, TypeError):
+                QMessageBox.warning(self, "Can't open this file", "This isn't a drawing saved from Foldwright, or it is damaged.")
 
     def closeEvent(self, e):
         e.accept()
@@ -1233,6 +1315,15 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--self-test":
         self_test(app, w, sys.argv[2])
         return
+    update.tidy()
+    w.bring_back()
+    if len(sys.argv) == 3 and sys.argv[1] == "--test-update":   # used by the build: take the offered update
+        w.canvas.figure = copy.deepcopy(FIGURES["Bird"])
+        w._drawing_changed()
+        w.watch_updates(sys.argv[2])
+        w.updater.found.connect(lambda _: QTimer.singleShot(300, w._update_click))
+    else:
+        QTimer.singleShot(1500, w.watch_updates)
     if "--busy" in sys.argv:                            # used by the build: be closed in the middle of a search
         w.canvas.figure = copy.deepcopy(FIGURES["T. rex"])
         w._drawing_changed()

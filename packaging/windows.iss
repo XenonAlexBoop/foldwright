@@ -46,11 +46,17 @@ Name: "{autodesktop}\Foldwright"; Filename: "{app}\Foldwright.exe"; Tasks: deskt
 
 [Run]
 Filename: "{app}\Foldwright.exe"; Description: "Start Foldwright"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Foldwright.exe"; Flags: nowait; Check: Relaunch
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\_internal"
 
 [Code]
+function Relaunch(): Boolean;           // the app's own update asks to be opened again
+begin
+  Result := WizardSilent and (ExpandConstant('{param:RELAUNCH|0}') = '1');
+end;
+
 function InitializeUninstall(): Boolean;
 begin
   Result := True;

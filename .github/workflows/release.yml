@@ -41,7 +41,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          pyinstaller --noconfirm --onedir --windowed --name Foldwright --collect-all pysat --icon foldwright/icon.ico --add-data "foldwright/icon.png;foldwright" run.py
+          pyinstaller --noconfirm --onedir --windowed --name Foldwright --collect-all pysat --icon foldwright/icon.ico --add-data "foldwright/icon.png;foldwright" --add-data "VERSION;foldwright" run.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y | Out-Null }
@@ -55,7 +55,7 @@ jobs:
       - name: Build (Mac)
         if: runner.os == 'macOS'
         run: |
-          pyinstaller --noconfirm --windowed --name Foldwright --collect-all pysat --icon foldwright/icon.png --add-data "foldwright/icon.png:foldwright" run.py
+          pyinstaller --noconfirm --windowed --name Foldwright --collect-all pysat --icon foldwright/icon.png --add-data "foldwright/icon.png:foldwright" --add-data "VERSION:foldwright" run.py
           ditto -c -k --keepParent dist/Foldwright.app ${{ matrix.file }}
       - name: Run it with no Python in reach (Mac)
         if: runner.os == 'macOS'
@@ -67,7 +67,7 @@ jobs:
       - name: Build (Linux)
         if: runner.os == 'Linux'
         run: |
-          pyinstaller --noconfirm --onefile --name Foldwright --collect-all pysat --add-data "foldwright/icon.png:foldwright" run.py
+          pyinstaller --noconfirm --onefile --name Foldwright --collect-all pysat --add-data "foldwright/icon.png:foldwright" --add-data "VERSION:foldwright" run.py
           tar -czf ${{ matrix.file }} -C dist Foldwright
       - name: Run it with no Python in reach (Linux)
         if: runner.os == 'Linux'

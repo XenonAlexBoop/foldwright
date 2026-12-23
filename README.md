@@ -21,7 +21,9 @@ Python is not needed. Everything is inside the download.
 
 ### Windows
 
-For 64-bit Windows 10 or 11. Download `Foldwright-Setup.exe` with the button above and run it. It needs no administrator, adds Foldwright to the Start menu and the desktop, and can be removed from *Settings > Apps* like any other program. To update, just run the newer setup file.
+For 64-bit Windows 10 or 11. Download `Foldwright-Setup.exe` with the button above and run it. It needs no administrator, adds Foldwright to the Start menu and the desktop, and can be removed from *Settings > Apps* like any other program. When a new version is out, a yellow *Update* button appears at the top right of the app: one click installs it and opens your drawing again.
+
+To find out about new versions, the app asks GitHub for the latest version number when it starts. It sends nothing about you or your drawings, and works fine offline.
 
 Windows may warn you because the app has no paid signature. If you trust the source, choose *More info*, then *Run anyway*.
 
@@ -76,4 +78,4 @@ For drawn shapes it first finds the centre lines of the shape and treats those a
 
 ## Files
 
-`foldwright/engine.py` reading the drawing · `grid.py` placement and creases · `layers.py` stacking check · `shapes.py` outlines · `symmetry.py` axis and pairs · `parts.py` separate outlines and thickness · `model.py` finished figure · `figure.py` drawing · `tutorial.py` steps · `draw.py` pictures and PDFs · `app.py` window · `tests/` checks
+`foldwright/engine.py` reading the drawing · `grid.py` placement and creases · `layers.py` stacking check · `shapes.py` outlines · `symmetry.py` axis and pairs · `parts.py` separate outlines and thickness · `model.py` finished figure · `figure.py` drawing · `tutorial.py` steps · `draw.py` pictures and PDFs · `update.py` updates · `app.py` window · `tests/` checks

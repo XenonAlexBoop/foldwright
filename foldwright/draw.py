@@ -198,6 +198,117 @@ def sheet(p, rect, plan, data, u=1.0, thumb=False, limbs=None, seen=()):
             _chip(p, fr(plan.g.points[i] * 2), plan.letter[n], u, INK, WHITE)
 
 
+def folds(plan, data):
+    """The folds a sheet step asks for: [(point on the line, direction, sign of the side that is lifted)]."""
+    G, out = plan.G, []
+    for axis in (0, 1):
+        for v in sorted(data.get("new", ()), key=lambda v: (v > G / 2, abs(v - G / 2) * -1)):
+            a, d = np.zeros(2), np.zeros(2)
+            a[axis], d[1 - axis] = v, 1
+            low = v <= G / 2                            # lift the smaller side
+            out.append((a, d, (1 if low else -1) * (1 if axis == 0 else -1), None))
+    if data.get("arrow"):
+        out.append((np.zeros(2), np.array([1.0, 1]), 1, None))
+    for a, b in data.get("now", ()):
+        a, b = np.array(a, float), np.array(b, float)
+        d = b - a
+        mid = d[0] * (G / 2 - a[1]) - d[1] * (G / 2 - a[0])     # which side holds the middle
+        out.append((a, d, -1 if mid > 0 else 1, (a, b)))
+    return out
+
+
+def folding(p, rect, plan, data, t, u=1.0):
+    """One edge after another is folded over, creased and opened again, as seen by the person folding."""
+    G, todo = plan.G, folds(plan, data)
+    x = min(max(t, 0), .99999) * len(todo)
+    a, d, side, part = todo[int(x)]
+    x -= int(x)
+    d = d / np.linalg.norm(d)
+    up = min(1, x / .42) if x < .55 else max(0, (1 - x) / .45)
+    turn = math.radians(176) * up * up * (3 - 2 * up)
+    n = np.array([-d[1], d[0]]) * side                  # points into the lifted part
+    pitch = .5
+    eye = lambda q: np.array([q[0] - G / 2, (q[1] - G / 2) * math.cos(pitch) + q[2] * math.sin(pitch), q[2] * math.cos(pitch) - (q[1] - G / 2) * math.sin(pitch)])
+
+    def place(q, lifted):
+        h = (np.asarray(q, float) - a) @ n
+        if not lifted:
+            return eye((*q, 0.0))
+        return eye((*(np.asarray(q, float) - n * h + n * h * math.cos(turn)), abs(h) * math.sin(turn) + .001))
+    fr = Frame(rect, (-G * .5, -G * .46), (G * .5, G * .62), 18 * u)
+
+    def cut(P, sign):
+        """The part of polygon or line P on one side of the fold."""
+        out = []
+        closed = len(P) > 2
+        for i in range(len(P) if closed else len(P) - 1):
+            q, r = np.asarray(P[i], float), np.asarray(P[(i + 1) % len(P)], float)
+            hq, hr = (q - a) @ n * sign, (r - a) @ n * sign
+            if hq >= -1e-9:
+                out.append(q)
+            if hq * hr < -1e-12:
+                out.append(q + (r - q) * hq / (hq - hr))
+            if not closed and hr >= -1e-9:
+                out.append(r)
+        return out
+    old = [((v, 0), (v, G)) for v in np.arange(1, data["grid"]) * G / data["grid"]] if data.get("grid", 0) > 1 else []
+    old += [(b[::-1], c[::-1]) for b, c in old] + list(data.get("lines", ()))
+    before = todo[:int(t * len(todo))]
+    for q, e, _, seg in before:                         # creases made earlier in this step
+        old.append(seg or ((q - e * 2 * G), (q + e * 2 * G)))
+    light = LIGHT / np.linalg.norm(LIGHT)
+    for lifted in (False, True):
+        sign = 1 if lifted else -1
+        P = cut([(0, 0), (G, 0), (G, G), (0, G)], sign)
+        if len(P) < 3:
+            continue
+        V = np.array([place(q, lifted) for q in P])
+        m = sum(np.cross(V[i] - V[0], V[i + 1] - V[0]) for i in range(1, len(V) - 1))
+        front = m[2] > 0
+        m = m / (np.linalg.norm(m) + 1e-9) * (1 if front else -1)
+        c = tint(PAPER["front"], .35) if front else PAPER["back"]
+        k = min(1.0, .72 + .32 * max(0.0, float(m @ light)))
+        c = QColor(int(c.red() * k), int(c.green() * k), int(c.blue() * k))
+        p.setPen(pen(INK, 1.4 * u))
+        p.setBrush(c)
+        p.drawPolygon(fr.poly(V))
+        p.setPen(pen(c.darker(135), 1.0 * u))
+        for b, e in old:
+            b, e = _inside(b, e, G)
+            q = cut([b, e], sign) if b is not None else []
+            if len(q) > 1:
+                p.drawLine(fr(place(q[0], lifted)), fr(place(q[-1], lifted)))
+    line = part or _inside(a - d * 2 * G, a + d * 2 * G, G)
+    p.setPen(pen(VALLEY, 2.6 * u))
+    p.drawLine(fr(place(line[0], False)), fr(place(line[1], False)))
+
+
+def _inside(a, b, G):
+    """The part of a line that lies on the sheet."""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    lo, hi, d = 0.0, 1.0, b - a
+    for k in (0, 1):
+        if abs(d[k]) < 1e-12:
+            if not -1e-9 <= a[k] <= G + 1e-9:
+                return None, None
+            continue
+        x, y = sorted(((0 - a[k]) / d[k], (G - a[k]) / d[k]))
+        lo, hi = max(lo, x), min(hi, y)
+    return (a + d * lo, a + d * hi) if hi > lo else (None, None)
+
+
+def length(plan, s):
+    """How long a step's animation lasts, in seconds; 0 if it is a still picture."""
+    if s.kind == "collapse":
+        return 7.0
+    if s.kind == "finish" and s.data.get("was"):
+        return 1.8
+    if s.kind == "sheet":
+        n = len(folds(plan, s.data))
+        return min(1.5 * n, max(7.0, .55 * n))
+    return 0.0
+
+
 def limb_step(p, rect, plan, data, u=1.0):
     """Which paper becomes which limb."""
     w, h = rect.width(), rect.height()
@@ -271,24 +382,30 @@ FAST = False                    # draw quickly while something moves
 LIGHT = np.array([-.42, .62, .66])
 
 
-def paper(p, rect, tris, face, u=1.0, margin=42.0, white=(), dim=(), lines=True):
+def paper(p, rect, tris, face, u=1.0, margin=42.0, white=(), dim=(), lines=True, box=None):
     """Draw triangles as real paper with hidden surfaces removed.
 
     tris: (n, 3, 3) already turned towards the viewer, counter-clockwise on the front.
     face: facet number of each triangle; lines appear where facets meet.  white: facets that show the
     other colour.  dim: triangles to fade.
-    Returns the Frame, for labels.
+    box: the part of the plane to show, else all of it.  Returns the Frame, for labels.
     """
     T = np.asarray(tris, float)
     face = np.asarray(face)
-    lo, hi = T[:, :, :2].min((0, 1)), T[:, :, :2].max((0, 1))
+    lo, hi = box or (T[:, :, :2].min((0, 1)), T[:, :, :2].max((0, 1)))
     fr = Frame(rect, lo, hi, margin * u)
     dev = p.device().devicePixelRatioF() * max(abs(p.transform().m11()), .2)
-    q = 1.0 if FAST else max(1.0, min(4.0, 2 * dev))
+    q = min(1.0, 620 / max(rect.width(), rect.height())) if FAST else max(1.0, min(4.0, 2 * dev))
     W, H = max(2, int(rect.width() * q)), max(2, int(rect.height() * q))
     a, b = fr(np.zeros(2)), fr(np.ones(2))
     sx, sy = (b.x() - a.x()) * q, (b.y() - a.y()) * q
     P = np.stack([(a.x() - rect.x()) * q + T[:, :, 0] * sx, (a.y() - rect.y()) * q + T[:, :, 1] * sy], 2)
+    # only the part of the picture that holds paper
+    pad = int(6 * q * u) + 3
+    x0, y0 = (max(0, int(v) - pad) for v in P.min((0, 1)))
+    W, H = max(2, min(W, int(P[:, :, 0].max()) + pad) - x0), max(2, min(H, int(P[:, :, 1].max()) + pad) - y0)
+    P = P - np.array([x0, y0])
+    part = QRectF(rect.x() + x0 / q, rect.y() + y0 / q, W / q, H / q)
     n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
     size = np.linalg.norm(n, axis=1)
     n = n / (size[:, None] + 1e-12)
@@ -356,7 +473,7 @@ def paper(p, rect, tris, face, u=1.0, margin=42.0, white=(), dim=(), lines=True)
     p.setRenderHint(QPainter.SmoothPixmapTransform)
     if q > dev:
         im = im.scaled(int(W * dev / q), int(H * dev / q), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-    p.drawImage(rect, im)
+    p.drawImage(part, im)
     return fr
 
 
@@ -382,10 +499,8 @@ def _labels(p, fr, rect, spots, u):
 
 def solid(p, rect, plan, t, spin=(-0.5, 0.95), u=1.0, labels=True):
     """The paper part-way through closing; t runs 0 (flat) to 1 (base)."""
-    mesh, frames = plan.frames()
-    x = min(max(t, 0), 1) * (len(frames) - 1)
-    i = min(int(x), len(frames) - 2)
-    P = frames[i] * (1 - (x - i)) + frames[i + 1] * (x - i)
+    mesh, times, shapes = plan.frames()
+    P = shapes[min(int(np.searchsorted(times, t - 1e-9)), len(shapes) - 1)]
     yaw, pitch = spin
     Rz = np.array([[math.cos(yaw), -math.sin(yaw), 0], [math.sin(yaw), math.cos(yaw), 0], [0, 0, 1]])
     Rx = np.array([[1, 0, 0], [0, math.cos(pitch), math.sin(pitch)], [0, -math.sin(pitch), math.cos(pitch)]])
@@ -403,10 +518,18 @@ def solid(p, rect, plan, t, spin=(-0.5, 0.95), u=1.0, labels=True):
 FINISH_SPIN = (-0.32, 0.16)
 
 
-def finished(p, rect, plan, spin=FINISH_SPIN, u=1.0, thumb=False, labels=True, done=None, mark=None, slim=True):
-    """The folded paper in the pose of the drawing."""
+def finished(p, rect, plan, spin=FINISH_SPIN, u=1.0, thumb=False, labels=True, done=None, mark=None, slim=2.0, was=None, t=1.0):
+    """The folded paper in the pose of the drawing.  was: (done, slim) of the step before; t runs from there to here."""
     T, limb, face, tips = plan.shape(done, slim)
-    centre = (T.max((0, 1)) + T.min((0, 1))) / 2
+    lo, hi = T.min((0, 1)), T.max((0, 1))
+    if was:
+        old = plan.shape(*was)[0]
+        lo, hi = np.minimum(lo, old.min((0, 1))), np.maximum(hi, old.max((0, 1)))
+        if t < 1:
+            f = t * t * (3 - 2 * t)
+            end = (len(plan.model.moves) if done is None else done, slim)
+            T, limb, face, tips = plan.shape(*(a + (b - a) * f for a, b in zip(was, end)))
+    centre = (lo + hi) / 2
     yaw, pitch = spin
     Ry = np.array([[math.cos(yaw), 0, -math.sin(yaw)], [0, 1, 0], [math.sin(yaw), 0, math.cos(yaw)]])
     Rx = np.array([[1, 0, 0], [0, math.cos(pitch), -math.sin(pitch)], [0, math.sin(pitch), math.cos(pitch)]])
@@ -415,7 +538,11 @@ def finished(p, rect, plan, spin=FINISH_SPIN, u=1.0, thumb=False, labels=True, d
     white = {plan.tree.limb_between(n, plan.tree.adj[n][0][0]) for n in plan.tree.leaves if n in plan.flip}
     swap = set(face[np.isin(limb, list(white))]) if white else ()
     dim = np.flatnonzero(~np.isin(limb, list(mark))) if mark is not None else ()
-    fr = paper(p, rect, Q, face, u, 8 if thumb else 46, swap, set(dim.tolist()) if len(dim) else ())
+    box = None
+    if was:                                             # one scale for the whole movement
+        C = (np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]) - centre) @ R.T
+        box = C[:, :2].min(0), C[:, :2].max(0)
+    fr = paper(p, rect, Q, face, u, 8 if thumb else 46, swap, set(dim.tolist()) if len(dim) else (), box=box)
     if thumb or not labels:
         return
     spots = []
@@ -426,10 +553,11 @@ def finished(p, rect, plan, spin=FINISH_SPIN, u=1.0, thumb=False, labels=True, d
     _labels(p, fr, rect, spots, u)
 
 
-def step(p, rect, plan, s, u=1.0, t=None, spin=None):
+def step(p, rect, plan, s, u=1.0, t=1.0, spin=None):
+    """Picture of a step.  t: 0 to 1 through its animation; 1 is the picture that stays."""
     d = s.data
     if s.kind == "sheet":
-        sheet(p, rect, plan, d, u)
+        folding(p, rect, plan, d, t, u) if t < 1 else sheet(p, rect, plan, d, u)
     elif s.kind == "square":
         square(p, rect, plan, u)
     elif s.kind == "limb":
@@ -437,9 +565,9 @@ def step(p, rect, plan, s, u=1.0, t=None, spin=None):
     elif s.kind == "layers":
         layers(p, rect, plan, d, u)
     elif s.kind == "collapse":
-        solid(p, rect, plan, d["to"] if t is None else t, spin or (-0.5, 0.95), u)
+        solid(p, rect, plan, d["from"] + (d["to"] - d["from"]) * t, spin or (-0.5, 0.95), u)
     elif s.kind == "finish":
-        finished(p, rect, plan, spin or FINISH_SPIN, u, done=d.get("done"), mark=d.get("mark"), slim=d.get("slim", True))
+        finished(p, rect, plan, spin or FINISH_SPIN, u, done=d.get("done"), mark=d.get("mark"), slim=d.get("slim", 2.0), was=d.get("was"), t=t)
 
 
 # ------------------------------------------------------------------ files

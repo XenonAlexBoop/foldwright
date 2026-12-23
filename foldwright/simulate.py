@@ -1,20 +1,20 @@
-"""How the sheet closes into the folded base, for the animation.
+"""Folds the crease pattern in 3-D as solid paper, for the animation.
 
-The grid triangles are merged into the real facets first, so only true creases bend.  Then, for
-each small step, a damped Gauss-Newton solve finds the shape in which edges keep their length,
-facets stay flat and creases close evenly, on the way between the two shapes known exactly.
+The grid triangles are merged into the real facets.  Every crease is a hinge that is slowly
+driven shut.  Edges resist stretching, facets resist bending, and layers push each other away
+before they touch.  A step in which paper would pass through paper is never taken, so every
+picture is something a sheet can really do.  Several ways of folding are tried (all creases
+together, short ones first, middle first...) and the one that closes best is kept.
 """
 from __future__ import annotations
 
 import math
+import time
 from collections import defaultdict
 
 import numpy as np
 from scipy.sparse import coo_matrix, identity
 from scipy.sparse.linalg import splu
-
-
-BAR, FOLD, STIFF, PULL = 60.0, 0.05, 1.0, 0.3        # keep lengths, close creases, stay flat, follow the way
 
 
 def _cross2(a, b, c):
@@ -192,6 +192,172 @@ def _angles(X, H):
     return th, (ga, gb, gc, gd)
 
 
+def _on_triangle(p, a, b, c):
+    """Weights of the point of each triangle closest to p."""
+    dot = lambda x, y: (x * y).sum(1)
+    safe = lambda x: np.where(np.abs(x) < 1e-14, 1, x)
+    ab, ac, ap, bp, cp = b - a, c - a, p - a, p - b, p - c
+    d1, d2, d3, d4, d5, d6 = dot(ab, ap), dot(ac, ap), dot(ab, bp), dot(ac, bp), dot(ab, cp), dot(ac, cp)
+    va, vb, vc = d3 * d6 - d5 * d4, d5 * d2 - d1 * d6, d1 * d4 - d3 * d2
+    W = np.stack([va, vb, vc], 1) / safe(va + vb + vc)[:, None]
+    z, o = np.zeros(len(p)), np.ones(len(p))
+
+    def put(m, w):
+        W[m] = np.stack(w, 1)[m]
+    t = (d4 - d3) / safe((d4 - d3) + (d5 - d6))
+    put((va <= 0) & (d4 - d3 >= 0) & (d5 - d6 >= 0), [z, 1 - t, t])
+    t = d2 / safe(d2 - d6)
+    put((vb <= 0) & (d2 >= 0) & (d6 <= 0), [1 - t, z, t])
+    t = d1 / safe(d1 - d3)
+    put((vc <= 0) & (d1 >= 0) & (d3 <= 0), [1 - t, t, z])
+    put((d6 >= 0) & (d5 <= d6), [z, z, o])
+    put((d3 >= 0) & (d4 <= d3), [z, o, z])
+    put((d1 <= 0) & (d2 <= 0), [o, z, z])
+    return W
+
+
+def _between_edges(a, b, c, d):
+    """How far along ab and cd the closest points lie."""
+    dot = lambda x, y: (x * y).sum(1)
+    u, v, w = b - a, d - c, a - c
+    A, B, C, D, E = dot(u, u), dot(u, v), dot(v, v), dot(u, w), dot(v, w)
+    den = A * C - B * B
+    s = np.where(den > 1e-9 * A * C, np.clip((B * E - C * D) / np.maximum(den, 1e-14), 0, 1), .5)
+    t = (B * s + E) / C
+    u = np.clip(t, 0, 1)
+    return np.where(t != u, np.clip((B * u - D) / A, 0, 1), s), u
+
+
+class _Contact:
+    """Keeps layers apart."""
+
+    def __init__(self, mesh):
+        T, E, N = np.array(mesh.tris), np.array(mesh.bars), len(mesh.verts)
+        v, t = (q.ravel() for q in np.meshgrid(np.arange(N), np.arange(len(T)), indexing="ij"))
+        self.corner = np.c_[v, T[t]][(T[t] != v[:, None]).all(1)]
+        i, j = np.triu_indices(len(E), 1)
+        self.edges = np.c_[E[i], E[j]][(E[i][:, :, None] != E[j][:, None, :]).all((1, 2))]
+        t, e = (q.ravel() for q in np.meshgrid(np.arange(len(T)), np.arange(len(E)), indexing="ij"))
+        self.pierce = np.c_[E[e], T[t]][(T[t][:, :, None] != E[e][:, None, :]).all((1, 2))]
+
+    def near(self, X, r):
+        """Remember only the pairs that could meet before the next call."""
+        def cull(Q, k):
+            lo, hi = X[Q[:, :k]], X[Q[:, k:]]
+            return Q[np.all((lo.min(1) - r < hi.max(1)) & (hi.min(1) - r < lo.max(1)), axis=1)]
+        self.c, self.e, self.p = cull(self.corner, 1), cull(self.edges, 2), cull(self.pierce, 2)
+
+    def pairs(self, X):
+        """(corners, weights, direction, distance) of all pairs closer than GAP."""
+        P, R = X[self.c], X[self.e]
+        w1 = np.c_[np.ones(len(P)), -_on_triangle(P[:, 0], P[:, 1], P[:, 2], P[:, 3])]
+        s, t = _between_edges(R[:, 0], R[:, 1], R[:, 2], R[:, 3])
+        q, w = np.r_[self.c, self.e], np.r_[w1, np.c_[1 - s, s, t - 1, -t]]
+        d = (X[q] * w[:, :, None]).sum(1)
+        L = np.linalg.norm(d, axis=1)
+        k = L < GAP
+        return q[k], w[k], d[k] / np.maximum(L[k], 1e-9)[:, None], np.maximum(L[k], 1e-6)
+
+    def crossing(self, X, Q=None):
+        """Does an edge pass through a triangle?"""
+        Q = self.p if Q is None else Q
+        a, b, p, q, r = X[Q].transpose(1, 0, 2)
+        n = np.cross(q - p, r - p)
+        da, db = ((a - p) * n).sum(1), ((b - p) * n).sum(1)
+        m = da * db < 0
+        if not m.any():
+            return False
+        a, b, p, q, r, n, da, db = (x[m] for x in (a, b, p, q, r, n, da, db))
+        x = a + (b - a) * (da / (da - db))[:, None]
+        left = lambda u, v: (np.cross(v - u, x - u) * n).sum(1) > 0
+        return bool((left(p, q) & left(q, r) & left(r, p)).any())
+
+
+GAP, PUSH, REACH = .12, .02, .25        # layers stay this far apart (in squares), how hard, longest move
+BAR = 60.0                              # stiffness of edges
+STEPS, PRESS, RELAX = 60, 20, 6
+WAYS = [dict(lead=.6, by="short"), dict(), dict(stiff=.3), dict(lead=.6, by="rim"), dict(lead=1.5, stiff=.3), dict(pull=.05, lead=.6),
+        dict(stiff=.1), dict(lead=1.5, by="rim", stiff=.3), dict(lead=.6, by="long")]
+
+
+def _close(mesh, contact, end, stiff=1.0, pull=0.0, lead=0.0, by="mid", halt=lambda: False):
+    """One attempt: (shapes, how far the creases closed: mean and worst, largest stretch)."""
+    N = len(mesh.verts)
+    flat = np.c_[mesh.flat - mesh.flat.mean(0), np.zeros(N)]
+    B, H, s = np.array(mesh.bars), np.array(mesh.hinges), np.array(mesh.sign, float)
+    L0 = np.linalg.norm(flat[B[:, 0]] - flat[B[:, 1]], axis=1)
+    long = np.linalg.norm(flat[H[:, 0]] - flat[H[:, 1]], axis=1)
+    out_ = np.abs((flat[H[:, 0]] + flat[H[:, 1]])[:, :2] / 2).max(1) / np.abs(flat).max()
+    late = {"mid": out_, "rim": 1 - out_, "long": 1 - long / long.max(), "short": long / long.max()}[by]
+    kb, kh = np.sqrt(BAR / L0), np.sqrt(np.where(s != 0, .6, stiff) * long)
+    nb, nh = len(B), len(H)
+    dof = lambda Q: (3 * Q[:, :, None] + np.arange(3)).reshape(len(Q), 3 * Q.shape[1])
+    rows = np.r_[np.repeat(np.arange(nb), 6), np.repeat(np.arange(nh), 12) + nb]
+    cols = np.r_[dof(B).ravel(), dof(H).ravel()]
+    X = flat.copy()
+    z = end[:, 2]
+    X[:, 2] = .05 * (z - z.mean()) / max(1, np.ptp(z)) + np.random.default_rng(0).normal(0, 1e-3, N)
+    seen, eye, shapes = np.zeros(nh), identity(3 * N, format="csc"), [flat]
+
+    def state(X, want, goal, kh):
+        d = X[B[:, 1]] - X[B[:, 0]]
+        L = np.linalg.norm(d, axis=1)
+        th, grad = _angles(X, H)
+        th = seen + (th - seen + np.pi) % (2 * np.pi) - np.pi       # never jump from +180 to -180
+        r = np.r_[kb * (L - L0), kh * (th - want)]
+        q, w, n, D = contact.pairs(X)
+        y = D / GAP
+        e = .5 * (r @ r) + PUSH * (-(y - 1) ** 2 * np.log(y)).sum() + .5 * pull * ((X - goal) ** 2).sum()
+        return e, r, d / L[:, None], th, grad, (q, w, n, y)
+
+    firm = kh
+    for step in range(1, STEPS + PRESS + RELAX + 1):
+        if halt():
+            break
+        t = min(1, step / STEPS)
+        want = s * np.pi * np.clip(t * (1 + lead) - lead * late, 0, 1)
+        goal = flat * (1 - t) + end * t
+        kh = firm * 1.12 ** (max(0, step - STEPS) if step <= STEPS + PRESS else 0)
+        contact.near(X, GAP + 2 * REACH)
+        X0, now = X, state(X, want, goal, kh)
+        for _ in range(12):
+            e, r, u, th, grad, (q, w, n, y) = now
+            J = coo_matrix((np.r_[(kb[:, None] * np.c_[-u, u]).ravel(), (kh[:, None] * np.c_[grad[0], grad[1], grad[2], grad[3]]).ravel()],
+                            (rows, cols)), shape=(nb + nh, 3 * N)).tocsc()
+            b1 = (-2 * (y - 1) * np.log(y) - (y - 1) ** 2 / y) * PUSH / GAP
+            b2 = np.maximum(-2 * np.log(y) - 4 * (y - 1) / y + (y - 1) ** 2 / y ** 2, 0) * PUSH / GAP ** 2
+            C, at = (w[:, :, None] * n[:, None, :]).reshape(len(q), 12), dof(q).ravel()
+            D = coo_matrix(((C * np.sqrt(b2)[:, None]).ravel(), (np.repeat(np.arange(len(q)), 12), at)), shape=(len(q), 3 * N)).tocsc()
+            G = J.T @ r + np.bincount(at, (C * b1[:, None]).ravel(), 3 * N) + pull * (X - goal).ravel()
+            dx = splu((J.T @ J + D.T @ D + (.02 + pull) * eye).tocsc()).solve(-G).reshape(N, 3)
+            a, ok = min(1, REACH / max(np.linalg.norm(dx, axis=1).max(), 1e-9)), False
+            for _ in range(12):
+                Y = X + a * dx
+                if np.abs(Y - X0).max() < 2 * REACH and not contact.crossing(Y):
+                    new = state(Y, want, goal, kh)
+                    if new[0] < e:
+                        ok = True
+                        break
+                a *= .5
+            if ok:
+                X, now, seen = Y, new, new[3]
+                if np.abs(X - shapes[-1]).max() > REACH:
+                    shapes.append(X)
+            far = np.abs(X - X0).max()
+            if far > (REACH if ok else REACH / 2):
+                contact.near(X, GAP + 2 * REACH)
+                X0, now = X, state(X, want, goal, kh)
+            elif not ok:
+                break
+            if ok and e - now[0] < 1e-4 * max(e, 1e-3):
+                break
+        shapes.append(X)
+    done = step == STEPS + PRESS + RELAX
+    shut = (s * seen)[s != 0] / np.pi
+    strain = float(np.abs(np.linalg.norm(X[B[:, 1]] - X[B[:, 0]], axis=1) / L0 - 1).max())
+    return shapes, float(shut.mean()), float(shut.min()), strain, done
+
+
 def base_shape(g, mesh):
     """Corners of the mesh in the folded base: limbs spread out, pleats standing up."""
     out = []
@@ -202,107 +368,44 @@ def base_shape(g, mesh):
     return np.array(out)
 
 
-def fold(g, steps=30, rounds=40, tell=None):
-    """(mesh, shapes from the flat sheet to the folded base).
-
-    Both ends are known exactly.  Between them the corners are led along a straight blend, while
-    facets keep their size and stay flat and creases close evenly in their own direction.
-    """
+def fold(g, patience=40.0, stop=lambda: False):
+    """(mesh, times from 0 to 1, shapes from the flat sheet to the closed base).  mesh.shut: how far it closed, 0 to 1."""
+    start = time.time()
     try:
         mesh = Mesh(g)
     except ValueError:                                  # a facet with a hole in it
         mesh = Mesh(g, False)
-    N = len(mesh.verts)
-    flat = np.c_[mesh.flat - mesh.flat.mean(0), np.zeros(N)]
-    end = base_shape(g, mesh)
+    flat, end = mesh.flat - mesh.flat.mean(0), base_shape(g, mesh)
     end -= end.mean(0)
-    U, _, Vt = np.linalg.svd(end[:, :2].T @ flat[:, :2])
+    U, _, Vt = np.linalg.svd(end[:, :2].T @ flat)
     end[:, :2] = end[:, :2] @ (U @ np.diag([1, np.sign(np.linalg.det(U @ Vt))]) @ Vt)
-    B = np.array(mesh.bars)
-    L0 = np.linalg.norm(flat[B[:, 0]] - flat[B[:, 1]], axis=1)
-    H = np.array(mesh.hinges)
-    s = np.array(mesh.sign, float)
-    len_h = np.linalg.norm(flat[H[:, 0]] - flat[H[:, 1]], axis=1)
-    kb = np.sqrt(BAR / L0)
-    kh = np.sqrt(np.where(s != 0, FOLD, STIFF) * len_h)
-    mass = np.zeros(N)
-    for t in mesh.tris:
-        a, b, c = flat[list(t)]
-        mass[list(t)] += np.linalg.norm(np.cross(b - a, c - a)) / 6
-    kg = np.repeat(np.sqrt(PULL * mass), 3)
-    nb, nh = len(B), len(H)
-    rb = np.repeat(np.arange(nb), 6)
-    cb = np.stack([3 * B[:, 0], 3 * B[:, 0] + 1, 3 * B[:, 0] + 2, 3 * B[:, 1], 3 * B[:, 1] + 1, 3 * B[:, 1] + 2], 1).ravel()
-    rh = np.repeat(np.arange(nh), 12) + nb
-    ch = np.stack([3 * H[:, q] + a for q in range(4) for a in range(3)], 1).ravel()
-    rows, cols = np.r_[rb, rh, np.arange(3 * N) + nb + nh], np.r_[cb, ch, np.arange(3 * N)]
-    eye = identity(3 * N, format="csc")
-    shut, _ = _angles(end, H)
-    shut = np.where(np.abs(shut) > 3.0, np.where(s != 0, s * np.pi, 0.0), shut)
-
-    def state(X, want, goal):
-        d = X[B[:, 1]] - X[B[:, 0]]
-        L = np.linalg.norm(d, axis=1)
-        th, grad = _angles(X, H)
-        off = (th - want + np.pi) % (2 * np.pi) - np.pi
-        return np.r_[kb * (L - L0), kh * off, kg * (X - goal).ravel()], d / np.maximum(L, 1e-9)[:, None], grad
-
-    twin = _mirror(g, mesh, flat, end)
-    X, out, strain = flat + 0.0, [flat], 0.0
-    for q in range(1, steps):
-        t = q / steps
-        goal = flat * (1 - t) + end * t
-        want = shut * t
-        X = X + (end - flat) / steps
-        damp = 1e-3
-        r, u, grad = state(X, want, goal)
-        cost = r @ r
-        for _ in range(rounds):
-            vb = (kb[:, None] * np.c_[-u, u]).ravel()
-            vh = (kh[:, None] * np.c_[grad[0], grad[1], grad[2], grad[3]]).ravel()
-            J = coo_matrix((np.r_[vb, vh, kg], (rows, cols)), shape=(nb + nh + 3 * N, 3 * N)).tocsc()
-            A, b = (J.T @ J).tocsc(), -(J.T @ r)
-            moved = False
-            for _ in range(7):
-                dx = splu(A + damp * eye).solve(b).reshape(N, 3)
-                big = np.abs(dx).max()
-                if big > 1.0:
-                    dx *= 1.0 / big
-                r2, u2, grad2 = state(X + dx, want, goal)
-                c2 = r2 @ r2
-                if c2 < cost:
-                    gain = (cost - c2) / max(cost, 1e-12)
-                    X, r, u, grad, cost = X + dx, r2, u2, grad2, c2
-                    damp = max(damp / 4, 1e-6)
-                    moved = True
-                    break
-                damp *= 6
-            if not moved or gain < 3e-3:
-                break
-        strain = max(strain, float(np.abs(np.linalg.norm(X[B[:, 1]] - X[B[:, 0]], axis=1) / L0 - 1).max()))
-        if twin is not None:
-            X = (X + twin(X)) / 2
-        out.append(X.copy())
-        if tell:
-            tell(t)
-    out.append(end)
-    for _ in range(3):                                  # no jerks
-        out = [out[0]] + [(a + 2 * b + c) / 4 for a, b, c in zip(out, out[1:], out[2:])] + [out[-1]]
-    mesh.strain = strain
-    mesh.last = float(np.linalg.norm(out[-1] - out[-2], axis=1).max())
-    return mesh, out
+    contact, best = _Contact(mesh), None
+    for way in WAYS:
+        limit = start + patience * (1 if best else 4)
+        got = _close(mesh, contact, end, halt=lambda: time.time() > limit or stop(), **way)
+        score = got[1] + .3 * got[2] - .7 * max(0, got[3] - .1)
+        if got[4] and (best is None or score > best[0]):
+            best = (score, got)
+        if best and best[1][1] > .95 and best[1][2] > .7 and best[1][3] < .2 or time.time() > start + patience or stop():
+            break
+    if best is None:
+        best = (0, got)
+    shapes, mesh.shut, mesh.worst, mesh.strain, _ = best[1]
+    for k in range(1, len(shapes)):                     # keep the view steady
+        shapes[k] = _turn(shapes[k], shapes[k - 1])
+    times, shapes = _even(shapes)
+    return mesh, times, shapes
 
 
-def _mirror(g, mesh, flat, end):
-    """Function that reflects a shape in the axis of symmetry, if the folds agree on both sides."""
-    if not g.axis:
-        return None
-    look = [mesh.index.get(g.mirror(v)) for v in mesh.verts]
-    if None in look:
-        return None
-    R = np.diag([-1.0, 1, 1]) if g.axis == "book" else np.array([[0, 1.0, 0], [1, 0, 0], [0, 0, 1]])
-    if max(np.abs(P[look] @ R - P).max() for P in (flat, end)) > .3:
-        return None
-    way = {frozenset(h[:2]): q for h, q in zip(mesh.hinges, mesh.sign) if q}
-    same = [way.get(frozenset(look[i] for i in h)) == q for h, q in way.items()]
-    return (lambda X: X[look] @ R) if np.mean(same) > .8 else None
+def _even(shapes, count=180):
+    """The same motion at an even pace.  Only shapes that were checked are used, never a blend of two."""
+    at = np.cumsum([0.0] + [float(np.linalg.norm(b - a, axis=1).mean()) + .002 for a, b in zip(shapes, shapes[1:])])
+    keep = sorted({int(np.abs(at - x).argmin()) for x in np.linspace(0, at[-1], count)})
+    return [at[k] / at[-1] for k in keep], [shapes[k] for k in keep]
+
+
+def _turn(X, P):
+    """X moved and turned to lie as close to P as it can."""
+    Y = X - X.mean(0)
+    U, _, Vt = np.linalg.svd(Y.T @ (P - P.mean(0)))
+    return Y @ (U @ np.diag([1, 1, np.sign(np.linalg.det(U @ Vt))]) @ Vt)

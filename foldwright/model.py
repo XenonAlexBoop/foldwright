@@ -35,7 +35,7 @@ class Model:
         # start from the thickest part of the body
         self.root = max((n for n in t.adj if len(t.adj[n]) > 2),
                         key=lambda n: (n in on, max([self.cells[k] for v, k in t.adj[n] if k in self.core] or [0]), len(t.adj[n])))
-        self.flip = None
+        self.flip, self._where = None, {}
         self._segments()
         self._side()
         self._moves()
@@ -134,21 +134,21 @@ class Model:
 
     def paths(self, done):
         """Polylines per limb with the first `done` moves made: {limb: (points, tip end?)}."""
-        pend = {q for m in self.moves[done:] for q in m["keys"]}
+        part = {q: min(1.0, max(0.0, done - i)) for i, m in enumerate(self.moves) for q in m["keys"]}
         at, ang, out = {self.root: np.zeros(2)}, {self.root: self.base}, {}
         for n, v, k, par in self.walk:
             a, p, P = ang[n], at[n], [at[n]]
             for q, (_, c) in enumerate(self.seg[k]):
-                a = a + (self.rest[k, q] if (k, q) in pend else self.rel[k, q])
+                a = a + self.rest[k, q] + ((self.rel[k, q] - self.rest[k, q] + math.pi) % (2 * math.pi) - math.pi) * part.get((k, q), 1.0)
                 p = p + c * np.array([math.cos(a), math.sin(a)])
                 P.append(p)
             at[v], ang[v] = p, a
             out[k] = np.array(P)
         return out, at
 
-    def width(self, k, slim=True):
-        """Thickness at every grid line of limb k, from its u end to its v end."""
-        w = np.minimum(self.have[k], np.maximum(self.want[k], .5)) if slim else self.have[k]
+    def width(self, k, slim=1.0):
+        """Thickness at every grid line of limb k, from its u end to its v end.  slim: 0 as folded, 1 as drawn."""
+        w = self.have[k] * (1 - slim) + np.minimum(self.have[k], np.maximum(self.want[k], .5)) * slim
         if len(w) > 2:                                  # paper bends smoothly between grid lines
             w = np.r_[w[0], (w[:-2] + 2 * w[1:-1] + w[2:]) / 4, w[-1]]
         return np.maximum(w, .06)
@@ -168,12 +168,12 @@ class Model:
             joint.append(c / q / max(q / 2, .7) if q > .2 else a)
         return np.r_[0, np.cumsum(L)], P, np.array(joint + [n[-1]])
 
-    def shape(self, done=None, slim=True):
-        """The posed paper, turned so that its front colour shows on the outside of the body."""
+    def shape(self, done=None, slim=2.0):
+        """The posed paper after `done` bends (may be a fraction), turned so that its front colour shows on the outside of the body."""
         if self.flip is None:
             best = []
             for self.flip in (1, -1):
-                T, limb = self._shape(None, True)[:2]
+                T, limb = self._shape(None, 2.0)[:2]
                 n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])[:, 2]
                 z = T[:, :, 2].mean(1)
                 body = np.isin(limb, [k for k, e in enumerate(self.tree.limbs) if e.u in self.on and e.v in self.on])
@@ -186,7 +186,9 @@ class Model:
 
         (corners of all grid triangles n x 3 x 3, limb of each, facet of each, {tip: position}).
         Each point of the sheet lies on a limb, some way along it and some height up its pleats.
+        slim: 0 straight from the base, 1 limbs slimmed, 2 small tips shortened as well.
         """
+        short, slim = min(1.0, max(0.0, slim - 1)), min(1.0, slim)
         done = len(self.moves) if done is None else done
         g, t = self.g, self.tree
         paths, at = self.paths(done)
@@ -234,39 +236,44 @@ class Model:
         for k, e in enumerate(t.limbs):
             w = self.width(k, slim)
             w = (w if e.u == inner[k] else w[::-1]).copy()
-            if slim and len(t.adj[e.v if e.u == inner[k] else e.u]) == 1:
-                w[-1] = .05                             # tips are narrowed to points
+            if len(t.adj[e.v if e.u == inner[k] else e.u]) == 1:
+                w[-1] += (.05 - w[-1]) * slim                             # tips are narrowed to points
             ratio[k] = w / np.maximum(self.have[k] if e.u == inner[k] else self.have[k][::-1], 1)
-            stretch[k] = min(1.0, self.short[k] / self.cells[k]) if slim and k in self.short else 1.0
+            stretch[k] = 1 - short * (1 - min(1.0, self.short[k] / self.cells[k])) if k in self.short else 1.0
             slip[k] = w
-        spot = {}
-        for i in range(g.G + 1):
-            for j in range(g.G + 1):
-                k, p, q, s = g.spot(i, j)
+        if self._where.get("flip") != flip:             # where each grid point sits on its limb never changes
+            K, S, V = [], [], [(i, j) for i in range(g.G + 1) for j in range(g.G + 1)]
+            for v in V:
+                k, p, q, s = g.spot(*v)
                 full = self.cells[k]
                 node = p if s == 0 else q if s == full else None
-                if node is not None and len(t.adj[node]) > 1:       # at a joint the thicker, inner limb rules
+                if node is not None and len(t.adj[node]) > 1:   # at a joint the thicker, inner limb rules
                     ks = [x for _, x in t.adj[node]]
                     k = min(ks, key=lambda x: (not {t.limbs[x].u, t.limbs[x].v} <= self.on, side[t.limbs[x].u] != 0 and side[t.limbs[x].v] != 0,
                                                t.limbs[x].v == node if inner[x] == t.limbs[x].u else t.limbs[x].u == node, x))
                     s = 0 if inner[k] == node else self.cells[k]
                 elif p != inner[k]:
                     s = full - s
-                arc, P, N = frame[k]
-                x = s * stretch[k]
-                c = np.array([np.interp(x, arc, P[:, 0]), np.interp(x, arc, P[:, 1])])
-                n = np.array([np.interp(x, arc, N[:, 0]), np.interp(x, arc, N[:, 1])])
-                r = float(ratio[k][s])
-                w = float(slip[k][s])
-                h = min(float(g.z[i, j]) * r, w)
-                f = half((i, j)) * flip
-                open_ = 1 - h / max(w, 1e-6)            # the pleats meet along the back and part at the belly
-                if deep[k]:
-                    z = deep[k] * (.16 * wide + .06 * x + .05 * open_)
-                else:
-                    z = f * open_ * (.17 if self.side_view else .1) * w
-                spot[i, j] = np.array([*(c + n * (h - w / 2)), z])
-        tris = np.array([[spot[v] for v in tri] for tri in g.tris])
-        limb = np.array([g.limb_of(q)[0] for q in range(len(g.tris))])
-        tips = {leaf: spot[tuple(int(c) * 2 for c in g.points[i])] for i, leaf in enumerate(t.leaves)}
-        return tris, limb, np.asarray(g.sheet_of), tips
+                K.append(k)
+                S.append(s)
+            ix = {v: q for q, v in enumerate(V)}
+            self._where = dict(flip=flip, K=np.array(K), S=np.array(S), z=np.array([g.z[v] for v in V], float),
+                               f=np.array([half(v) * flip for v in V]), tris=np.array([[ix[v] for v in tri] for tri in g.tris]),
+                               limb=np.array([g.limb_of(q)[0] for q in range(len(g.tris))]),
+                               tips={leaf: ix[tuple(int(c) * 2 for c in g.points[i])] for i, leaf in enumerate(t.leaves)})
+        W = self._where
+        X = np.zeros((len(W["K"]), 3))
+        for k in range(len(t.limbs)):
+            m = W["K"] == k
+            if not m.any():
+                continue
+            arc, P, N = frame[k]
+            s = W["S"][m]
+            x = s * stretch[k]
+            at_ = lambda Q: np.c_[np.interp(x, arc, Q[:, 0]), np.interp(x, arc, Q[:, 1])]
+            w = slip[k][s]
+            h = np.minimum(W["z"][m] * ratio[k][s], w)
+            open_ = 1 - h / np.maximum(w, 1e-6)         # the pleats meet along the back and part at the belly
+            X[m, :2] = at_(P) + at_(N) * (h - w / 2)[:, None]
+            X[m, 2] = deep[k] * (.16 * wide + .06 * x + .05 * open_) if deep[k] else W["f"][m] * open_ * (.17 if self.side_view else .1) * w
+        return X[W["tris"]], W["limb"], np.asarray(g.sheet_of), {n: X[q] for n, q in W["tips"].items()}

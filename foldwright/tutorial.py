@@ -143,13 +143,28 @@ class GridPlan(Plan):
     def tip(self, n):
         return f"{self.letter[n]} ({self.tree.names[n]})" if self.tree.names.get(n) else self.letter[n]
 
-    def frames(self):
+    @property
+    def moving(self):
+        """Has the folding been simulated yet?"""
+        return self._frames is not None
+
+    def frames(self, stop=lambda: False):
+        """(mesh, times, shapes): how the sheet closes.  Takes a while the first time."""
         if self._frames is None:
-            self._frames = simulate.fold(self.g)
+            got = simulate.fold(self.g, stop=stop)
+            if stop():
+                return got
+            self._frames = got
+            if got[0].shut < .93:
+                last = [s for s in self.steps if s.kind == "collapse"][-1]
+                last.text += (f"\n\nThis one is tight. The simulated paper stopped {got[0].shut * 100:.0f}% closed, so the picture shows it a little open. "
+                              "By hand, close one limb at a time and press each one flat before the next.")
         return self._frames
 
-    def shape(self, done=None, slim=True):
+    def shape(self, done=None, slim=2.0):
         """The folded paper after `done` bends (kept, since drawing asks for it again and again)."""
+        if (done or 0) % 1 or slim % 1:                 # a moment of an animation
+            return self.model.shape(done, slim)
         if (done, slim) not in self._shapes:
             self._shapes[done, slim] = self.model.shape(done, slim)
         return self._shapes[done, slim]
@@ -295,7 +310,7 @@ class GridPlan(Plan):
             k = t.adj[n][0][1]
             rows.append(f"•  {self.both_name(k)}: {2 * g.lengths[k]} squares long, {2 * g.lengths[k] * self.cell:.1f} cm")
         out.append(Step("Lay the figure flat", "Swing the limbs left or right, like pages of a book, until the model lies flat. You should count:\n" + "\n".join(rows),
-                        "finish", {"done": 0, "slim": False}))
+                        "finish", {"done": 0, "slim": 0.0}))
         thin, marks = [], []
         for k in sorted({min(self.both(k)) for k in range(len(t.limbs))} - self.model.core, key=lambda k: order.get(k, 0)):
             wide, goal = self.model.have[k].max(), max(1, round(float(np.percentile(self.model.want[k], 80))))
@@ -304,7 +319,7 @@ class GridPlan(Plan):
                 marks += self.both(k)
         if thin:
             out.append(Step("Slim the limbs", "These flaps came out wider than you drew them. Fold their long edges inwards along the grid creases, the same on both sides:\n"
-                            + "\n".join(thin) + "\nThe rest of the body keeps its full depth.", "finish", {"done": 0, "mark": marks}))
+                            + "\n".join(thin) + "\nThe rest of the body keeps its full depth.", "finish", {"done": 0, "slim": 1.0, "mark": marks}))
         if self.model.short:
             rows = {min(self.both(k)): f"•  {self.both_name(k)}: keep {self.model.short[k] * self.cell:.1f} cm, "
                     f"fold {(2 * g.lengths[k] - self.model.short[k]) * self.cell:.1f} cm inside" for k in sorted(self.model.short, reverse=True)}
@@ -332,4 +347,9 @@ class GridPlan(Plan):
                             + "\n".join("•  " + x for x in turned), "finish", {"done": len(moves), "mark": [t.adj[n][0][1] for n in t.leaves if n in self.flip]}))
         out.append(Step("Finish the shape", "Narrow the tips to points. Open the layers of the body a little to give it volume.\n\n"
                         "This is the finished base in the pose you drew. Rounding and expression are up to you.", "finish", {"done": None}))
+        for a, b in zip(out, out[1:]):                  # each of these pictures moves on from the one before
+            if a.kind == b.kind == "finish":
+                was, now = [(len(moves) if q.data.get("done") is None else q.data["done"], q.data.get("slim", 2.0)) for q in (a, b)]
+                if was != now:
+                    b.data["was"] = was
         return out

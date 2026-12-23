@@ -437,15 +437,16 @@ class Viewer(QWidget):
             self.spin = None                            # each kind of picture has its own best angle
         self.plan, self.step = plan, step
         self.timer.stop()
-        if step is not None and step.kind == "collapse":
-            self.t = step.data["from"] if animate else step.data["to"]
-            if animate:
-                self.clock = time.monotonic()
-                self.timer.start()
-        else:
-            self.t = 1.0
+        self.t, self.last = 1.0, draw.length(plan, step) if step is not None else 0
+        if animate and self.last and not self.waiting():
+            self.t, self.clock = 0.0, time.monotonic()
+            self.timer.start()
         self.setCursor(Qt.OpenHandCursor if step is not None and step.kind in ("collapse", "finish") else Qt.ArrowCursor)
         self.update()
+
+    def waiting(self):
+        """Is this animation still being worked out?"""
+        return self.step is not None and self.step.kind == "collapse" and not self.plan.moving
 
     def reset(self):
         self.spin = None
@@ -460,10 +461,10 @@ class Viewer(QWidget):
 
     def _tick(self):
         now = time.monotonic()
-        self.t += .27 * min(.2, now - self.clock)       # the same speed on slow computers
+        self.t += min(.2, now - self.clock) / self.last  # the same speed on slow computers
         self.clock = now
-        if self.t >= self.step.data["to"]:
-            self.t = self.step.data["to"]
+        if self.t >= 1:
+            self.t = 1.0
             self.timer.stop()
         self.update()
 
@@ -493,7 +494,11 @@ class Viewer(QWidget):
         p.setPen(pen(LINE, 1))
         p.setBrush(WHITE)
         p.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 10, 10)
-        if self.step is not None:
+        if self.waiting():
+            p.setPen(SOFT)
+            draw.font(p, 15)
+            p.drawText(QRectF(self.rect()), Qt.AlignCenter, "Folding a sheet in simulation…\nThe animation appears here as soon as it is ready.")
+        elif self.step is not None:
             draw.FAST = self.timer.isActive() or self.grab is not None
             draw.step(p, QRectF(self.rect()).adjusted(14, 14, -14, -14), self.plan, self.step, 1.0, self.t, self.spin)
             draw.FAST = False
@@ -550,15 +555,22 @@ class Card(QPushButton):
 class Worker(QThread):
     progress = Signal(float)
     ready = Signal(object)
+    moved = Signal(object)
+    settled = Signal()
     failed = Signal(str)
 
     def __init__(self, job, parent=None):
         super().__init__(parent)
-        self.job = job
+        self.job, self.halt = job, False
 
     def run(self):
         try:
-            find_plans(self.job, self.progress.emit, self.ready.emit)
+            plans = find_plans(self.job, self.progress.emit, self.ready.emit)
+            self.settled.emit()
+            for plan in plans:                          # the options can be looked at while their animations are made
+                if plan.model and not self.halt:
+                    plan.frames(lambda: self.halt)
+                    self.moved.emit(plan)
         except engine.FigureError as e:
             self.failed.emit(str(e))
         except Exception:                               # keep the window alive and show something useful
@@ -686,9 +698,7 @@ def one_plan(job, t, M, axis, level, asked, flip):
     thick = max(body or [max(w for _, w in row) for row in t.girth]) * scale * 2
     deep = min(max(1, int(np.ceil(thick - .25))), M)
     g = grid.GridPattern(t, points, lengths, M, axis, partner, deep).settle()
-    plan = GridPlan(g, scale, job["paper"], level, flip, job.get("one_colour", False))
-    plan.frames()                                       # worked out here, so the window never waits for it
-    return plan
+    return GridPlan(g, scale, job["paper"], level, flip, job.get("one_colour", False))
 
 
 def find_plans(job, progress=None, found=None):
@@ -747,6 +757,7 @@ class Window(QMainWindow):
         self.setWindowTitle("Foldwright")
         self.resize(1180, 780)
         self.plans, self.plan, self.worker, self.index, self.fresh = [], None, None, 0, True
+        self.searching, self.retired = False, []
         root = QWidget(objectName="page")
         self.setCentralWidget(root)
         col = QVBoxLayout(root)
@@ -1187,7 +1198,7 @@ class Window(QMainWindow):
     def _refresh(self):
         if not hasattr(self, "find"):
             return
-        working = self.worker is not None
+        working = self.searching
         self.find.setEnabled(not self.canvas.empty() and not working)
         self.find.setText("Working it out…" if working else "Find ways to fold it")
         self.undo_btn.setEnabled(bool(self.canvas.history))
@@ -1205,6 +1216,12 @@ class Window(QMainWindow):
                    marks=copy.deepcopy(c.marks), stout=self.stout.value() / 100, symmetric=self.symmetric.isChecked(), line=self.line(), tips=self.wanted,
                    finest=self._show_cost(), axis=(None, "diagonal", "book")[self.axis.currentIndex()], one_colour=self.one_colour.isChecked())
         self.fresh = True
+        if self.worker is not None:                     # only animations of earlier options are left to make
+            old = self.worker
+            old.halt = True
+            for signal in (old.ready, old.moved, old.settled, old.failed, old.finished):
+                signal.disconnect()
+            self.retired = [w for w in self.retired if w.isRunning()] + [old]
         self.busy.setValue(0)
         self.busy.show()
         self.note.show()
@@ -1212,15 +1229,31 @@ class Window(QMainWindow):
         self.worker.progress.connect(lambda f: self.busy.setValue(int(f * 100)))
         self.worker.ready.connect(self._found)
         self.worker.failed.connect(self._failed)
+        self.worker.settled.connect(self._settled)
+        self.worker.moved.connect(self._moved)
         self.worker.finished.connect(self._finished)
+        self.searching = True
         self.worker.start()
         self._refresh()
 
-    def _finished(self):
-        self.worker = None
+    def _settled(self):
+        """All options are there; animations may still follow."""
+        self.searching = False
         self.busy.hide()
         self.note.hide()
         self._refresh()
+
+    def _moved(self, plan):
+        """An option's animation is ready: show it if it is being waited for."""
+        for view, here in ((self.big, 1), (self.stage, 2)):
+            if view.plan is plan and view.step is not None and view.step.kind == "collapse":
+                view.show_step(plan, view.step, here == 2 and self.pages.currentIndex() == 2)
+        if plan is self.plan and self.stage.step is not None and self.stage.step.kind == "collapse":
+            self._step_text(self.stage.step)
+
+    def _finished(self):
+        self.worker = None
+        self._settled()
 
     def _failed(self, msg):
         QMessageBox.information(self, "No fold found", msg)
@@ -1378,13 +1411,16 @@ class Window(QMainWindow):
         self.index = k
         s = self.plan.steps[k]
         self.step_title.setText(s.title)
-        turn = "\n\nDrag the picture to look around it." if s.kind in ("collapse", "finish") else ""
-        self.step_text.setText(s.text + turn)
+        self._step_text(s)
         self.text_scroll.verticalScrollBar().setValue(0)
         self.back.setEnabled(k > 0)
         self.next.setEnabled(k < len(self.plan.steps) - 1)
-        self.replay.setVisible(s.kind == "collapse")
+        self.replay.setVisible(draw.length(self.plan, s) > 0)
         self.stage.show_step(self.plan, s, self.pages.currentIndex() == 2)
+
+    def _step_text(self, s):
+        turn = "\n\nDrag the picture to look around it." if s.kind in ("collapse", "finish") else ""
+        self.step_text.setText(s.text + turn)
 
     def move(self, d):
         k = self.index + d
@@ -1452,7 +1488,7 @@ class Window(QMainWindow):
 
     def closeEvent(self, e):
         e.accept()
-        if self.worker is not None:                     # a long search must not keep the program alive
+        if self.worker is not None or any(w.isRunning() for w in self.retired):     # a long search must not keep the program alive
             self.hide()
             leave()
 

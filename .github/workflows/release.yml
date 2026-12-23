@@ -83,20 +83,15 @@ jobs:
         with:
           name: ${{ matrix.file }}
           path: ${{ matrix.file }}
-
-  release:
-    needs: build
-    if: ${{ always() }}             # one stuck system must not hold back the others
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          path: files
-          merge-multiple: true
-      - env:
+      - name: Publish (Windows opens the release, the others add to it when they are ready)
+        shell: bash
+        env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          test -f files/Foldwright-Setup.exe
           v="v$(tr -d '[:space:]' < VERSION)"
-          gh release create "$v" files/* --target "$GITHUB_SHA" --title "Foldwright $v" --notes "**Windows:** Foldwright-Setup.exe installs it, no administrator needed. **Mac:** AppleSilicon for M1 or newer, Intel for older Macs. **Linux:** Foldwright-Linux.tar.gz. Python is not needed."
+          if [ "$RUNNER_OS" = Windows ]; then
+            gh release create "$v" "${{ matrix.file }}" --target "$GITHUB_SHA" --title "Foldwright $v" --notes "**Windows:** Foldwright-Setup.exe installs it, no administrator needed. **Mac:** AppleSilicon for M1 or newer, Intel for older Macs. **Linux:** Foldwright-Linux.tar.gz. Python is not needed."
+          else
+            for i in $(seq 60); do gh release view "$v" >/dev/null 2>&1 && break; sleep 20; done
+            gh release upload "$v" "${{ matrix.file }}" --clobber
+          fi

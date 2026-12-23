@@ -39,6 +39,7 @@ class Model:
         self._segments()
         self._side()
         self._moves()
+        self.legs = self._legs()
 
     def _segments(self):
         """Each limb as straight pieces: absolute drawn angle and whole number of cells."""
@@ -52,7 +53,7 @@ class Model:
                     continue
                 e = t.limbs[k]
                 P = e.points if e.u == n else e.points[::-1]
-                P = simplify(P, t.total * .01)
+                P = simplify(P, min(t.total * .01, .05 * np.linalg.norm(np.diff(P, axis=0), axis=1).sum()))
                 d = np.diff(P, axis=0)
                 L = np.linalg.norm(d, axis=1)
                 cut = np.rint(np.cumsum(L) / L.sum() * self.cells[k]).astype(int)
@@ -132,18 +133,44 @@ class Model:
         groups.sort(key=lambda g: (g["kind"] != "body", g["spread"], depth[g["node"]], order[g["limb"]], g["cells"]))
         self.moves = groups
 
-    def paths(self, done):
-        """Polylines per limb with the first `done` moves made: {limb: (points, tip end?)}."""
+    def _legs(self):
+        """A figure seen from above with two pairs of bent limbs or more can stand: {(limb, piece): slope}.
+
+        Legs go up from the body and down from the knee.  Limbs folded back on themselves, like a
+        mantis's arms, are held up; straight ones, like wings, are lifted a little.
+        """
+        t, rise, legs = self.tree, {}, 0
+        if self.side_view or not t.symmetry:
+            return rise
+        for n, a, b in t.symmetry.pairs:
+            for v in (a, b):
+                k = t.limb_between(n, v)
+                turn = sum(abs(math.degrees(self.rel[k, q])) for q in range(1, len(self.seg[k])))
+                count = len(self.seg[k])
+                if len(t.adj[v]) > 1 or count < 2 or turn < 25:
+                    slope = [9.0] * count
+                elif turn > 170:
+                    slope = [24.0] + [16.0] * (count - 2) + [-12.0]
+                else:
+                    slope, legs = [30.0] + [-12.0] * (count - 2) + [-58.0], legs + 1
+                rise.update({(k, q): math.radians(x) for q, x in enumerate(slope)})
+        return rise if legs >= 4 else {}
+
+    def paths(self, done, stand=0.0):
+        """Polylines per limb with the first `done` moves made: {limb: (points, heights, squares along it)}."""
         part = {q: min(1.0, max(0.0, done - i)) for i, m in enumerate(self.moves) for q in m["keys"]}
-        at, ang, out = {self.root: np.zeros(2)}, {self.root: self.base}, {}
+        at, ang, out, up = {self.root: np.zeros(2)}, {self.root: self.base}, {}, {self.root: 0.0}
         for n, v, k, par in self.walk:
-            a, p, P = ang[n], at[n], [at[n]]
+            a, p, P, Z, S = ang[n], at[n], [at[n]], [up[n]], [0]
             for q, (_, c) in enumerate(self.seg[k]):
                 a = a + self.rest[k, q] + ((self.rel[k, q] - self.rest[k, q] + math.pi) % (2 * math.pi) - math.pi) * part.get((k, q), 1.0)
-                p = p + c * np.array([math.cos(a), math.sin(a)])
+                e = self.legs.get((k, q), 0.0) * stand
+                p = p + c * math.cos(e) * np.array([math.cos(a), math.sin(a)])
                 P.append(p)
-            at[v], ang[v] = p, a
-            out[k] = np.array(P)
+                Z.append(Z[-1] + c * math.sin(e))
+                S.append(S[-1] + c)
+            at[v], ang[v], up[v] = p, a, Z[-1]
+            out[k] = np.array(P), np.array(Z), np.array(S, float)
         return out, at
 
     def width(self, k, slim=1.0):
@@ -153,8 +180,9 @@ class Model:
             w = np.r_[w[0], (w[:-2] + 2 * w[1:-1] + w[2:]) / 4, w[-1]]
         return np.maximum(w, .06)
 
-    def _frame(self, k, P, up):
+    def _frame(self, k, path, up):
         """Arc length, points and side directions along limb k; side directions lean towards `up`."""
+        P, Z, S = path
         d = np.diff(P, axis=0)
         L = np.linalg.norm(d, axis=1)
         u = d / L[:, None]
@@ -166,7 +194,7 @@ class Model:
             c = a + b
             q = np.linalg.norm(c)
             joint.append(c / q / max(q / 2, .7) if q > .2 else a)
-        return np.r_[0, np.cumsum(L)], P, np.array(joint + [n[-1]])
+        return S, P, np.array(joint + [n[-1]]), Z
 
     def shape(self, done=None, slim=2.0):
         """The posed paper after `done` bends (may be a fraction), turned so that its front colour shows on the outside of the body."""
@@ -186,17 +214,17 @@ class Model:
 
         (corners of all grid triangles n x 3 x 3, limb of each, facet of each, {tip: position}).
         Each point of the sheet lies on a limb, some way along it and some height up its pleats.
-        slim: 0 straight from the base, 1 limbs slimmed, 2 small tips shortened as well.
+        slim: 0 straight from the base, 1 limbs slimmed, 2 small tips shortened as well, 3 standing on its legs.
         """
-        short, slim = min(1.0, max(0.0, slim - 1)), min(1.0, slim)
+        stand, short, slim = max(0.0, slim - 2), min(1.0, max(0.0, slim - 1)), min(1.0, slim)
         done = len(self.moves) if done is None else done
         g, t = self.g, self.tree
-        paths, at = self.paths(done)
+        paths, at = self.paths(done, stand)
         order = {}
         for a, b in zip(self.spine, self.spine[1:]):
             order[a, b] = order[b, a] = True
         # which way is "up" for each limb: the back of the body, then whatever its parent does
-        run = at[self.spine[0]] - at[self.spine[-1]] if len(self.spine) > 1 else np.array([1.0, 0])
+        run = (t.pos[self.spine[0]] - t.pos[self.spine[-1]] if self.legs else at[self.spine[0]] - at[self.spine[-1]]) if len(self.spine) > 1 else np.array([1.0, 0])
         back = np.array([-run[1], run[0]])
         if (back[1] if abs(back[1]) > .3 * np.linalg.norm(back) else -back[0]) < 0:
             back = -back
@@ -220,9 +248,14 @@ class Model:
             deep[k] = side[v]
         inner = {k: n for n, v, k, par in self.walk}
         # twins are equal on the sheet, so either may take either pose: the one drawn lower goes in front
-        for n, a, b in (t.symmetry.pairs if t.symmetry and self.side_view else []):
+        tip_of = lambda v: own(v, next(n for n, a, b in t.symmetry.pairs if v in (a, b)))
+        for n, a, b in (t.symmetry.pairs if t.symmetry and (self.side_view or self.legs) else []):
             low, high = (a, b) if t.pos[a][1] <= t.pos[b][1] else (b, a)
-            if side.get(low, 0) >= 0 or n not in self.on:
+            if n not in self.on or side.get(low, 0) >= 0 and not self.legs:
+                continue
+            if self.legs and (tip_of(low) > 0) != (float((t.pos[low] - t.pos[n]) @ back) < 0):
+                pass                                    # standing: every limb leaves from its own half of the paper
+            elif self.legs:
                 continue
             stack = [(low, n)]
             while stack:
@@ -263,17 +296,24 @@ class Model:
                                tips={leaf: ix[tuple(int(c) * 2 for c in g.points[i])] for i, leaf in enumerate(t.leaves)})
         W = self._where
         X = np.zeros((len(W["K"]), 3))
+        core = {k for k, e in enumerate(t.limbs) if e.u in self.on and e.v in self.on}
         for k in range(len(t.limbs)):
             m = W["K"] == k
             if not m.any():
                 continue
-            arc, P, N = frame[k]
+            arc, P, N, Z = frame[k]
             s = W["S"][m]
             x = s * stretch[k]
             at_ = lambda Q: np.c_[np.interp(x, arc, Q[:, 0]), np.interp(x, arc, Q[:, 1])]
             w = slip[k][s]
             h = np.minimum(W["z"][m] * ratio[k][s], w)
             open_ = 1 - h / np.maximum(w, 1e-6)         # the pleats meet along the back and part at the belly
-            X[m, :2] = at_(P) + at_(N) * (h - w / 2)[:, None]
-            X[m, 2] = deep[k] * (.16 * wide + .06 * x + .05 * open_) if deep[k] else W["f"][m] * open_ * (.17 if self.side_view else .1) * w
+            across = h - w / 2
+            if deep[k]:
+                out_ = deep[k] * (.16 * wide + .06 * x + .05 * open_)
+            else:
+                out_ = W["f"][m] * open_ * (.17 if self.side_view else .1 + .4 * stand * (k in core)) * w
+            roll = stand * (math.pi / 2 if k in core else math.radians(28))     # the body turns its back up, like a roof
+            X[m, :2] = at_(P) + at_(N) * (across * math.cos(roll) - out_ * math.sin(roll))[:, None]
+            X[m, 2] = across * math.sin(roll) + out_ * math.cos(roll) + np.interp(x, arc, Z)
         return X[W["tris"]], W["limb"], np.asarray(g.sheet_of), {n: X[q] for n, q in W["tips"].items()}

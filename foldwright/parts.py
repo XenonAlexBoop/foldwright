@@ -339,8 +339,12 @@ class Figure:
         return out
 
 
-def plain_girth(tree, stout=0.5):
-    """Thickness for a stick figure: a body and tapering limbs.  stout: 0 thin .. 1 chunky."""
+def plain_girth(tree, stout=0.5, thick=None):
+    """Thickness for a stick figure: a body and tapering limbs.  stout: 0 thin .. 1 chunky.
+
+    thick: {tip: how much thicker than usual its limb is}; a twin follows.
+    """
+    thick, twin = thick or {}, tree.symmetry.twin if tree.symmetry else {}
     size = float(tree.D.max())
     body = (0.05 + 0.2 * stout) * size
     out = []
@@ -349,14 +353,17 @@ def plain_girth(tree, stout=0.5):
         leaf = [len(tree.adj[n]) == 1 for n in (e.u, e.v)]
         core = e.u in spine and e.v in spine or not any(leaf) and not spine
         row = []
+        tip = e.v if leaf[1] else e.u if leaf[0] else None
+        extra = thick.get(tip) or thick.get(twin.get(tip)) or 1.0
         for t in np.linspace(0, 1, 9):
             if core:
                 w = body
                 if any(leaf):
-                    w *= 0.15 + 0.85 * ((1 - t) if leaf[1] else t)
+                    near = (1 - t) if leaf[1] else t    # 1 at the body, 0 at the tip
+                    w *= 0.15 + 0.85 * near if extra == 1 else (1 + (extra - 1) * min(1, 4 * (1 - near))) * min(1, .1 + 1.6 * near)
             else:
                 far = (1 - t) if leaf[1] else t if leaf[0] else 1
-                w = min(0.45 * body, 0.4 * e.length + 0.1 * body) * (0.45 + 0.55 * far)
+                w = min(0.45 * body, 0.4 * e.length + 0.1 * body) * (0.45 + 0.55 * far) * extra
             row.append((float(t), float(w)))
         out.append(row)
     return out

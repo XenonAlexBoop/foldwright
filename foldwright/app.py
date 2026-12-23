@@ -12,8 +12,8 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, QSize, QStandardPaths, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPalette, QPixmap, QPolygonF, QShortcut
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPainterPath, QPalette, QPixmap, QPolygonF, QShortcut
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QGridLayout,
                                QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu,
                                QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QStackedWidget,
                                QVBoxLayout, QWidget)
@@ -103,7 +103,7 @@ class Canvas(QWidget):
         self.stroke, self.drag, self.history = [], None, []
         self.skeleton, self.hover, self.symmetry = None, None, None
         self.marks, self.parts, self.waiting = {}, None, None
-        self.lines, self.pull, self.skipped = {}, None, set()
+        self.lines, self.pull, self.skipped, self.twin_pairs = {}, None, set(), []
 
     # -- state
     def snapshot(self):
@@ -312,6 +312,18 @@ class Canvas(QWidget):
         flip = QCheckBox("Show the back colour of the paper on this tip")
         flip.setChecked(n in self.figure.flip)
         col.addWidget(flip)
+        col.addWidget(label("Thickness of this limb"))
+        thick = QSlider(Qt.Horizontal)
+        thick.setRange(-10, 10)
+        thick.setPageStep(2)
+        thick.setValue(round(6 * math.log2(self.figure.thick.get(n, 1.0))))
+        thick.setAccessibleName("Thickness of this limb")
+        col.addWidget(thick)
+        ends = QHBoxLayout()
+        ends.addWidget(label("Thin", "soft"))
+        ends.addStretch()
+        ends.addWidget(label("Thick", "soft"))
+        col.addLayout(ends)
         ok = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         ok.accepted.connect(box.accept)
         ok.rejected.connect(box.reject)
@@ -319,6 +331,10 @@ class Canvas(QWidget):
         if box.exec():
             self.snapshot()
             self.figure.names[n] = name.text().strip()
+            for k in [n] + [b if a == n else a for a, b in self.twin_pairs if n in (a, b)]:     # a twin follows
+                self.figure.thick.pop(k, None)
+                if thick.value():
+                    self.figure.thick[k] = 2 ** (thick.value() / 6)
             (self.figure.flip.add if flip.isChecked() else self.figure.flip.discard)(n)
             self._done()
 
@@ -381,12 +397,23 @@ class Canvas(QWidget):
         if self.waiting in f.nodes:
             p.setPen(pen(COLOUR, 4))
             p.drawEllipse(QPointF(*f.nodes[self.waiting][:2]), 15, 15)
+        fat = {}                                        # limbs with their own thickness look the part
+        for n, k in f.thick.items():
+            a = n
+            while n in f.nodes:
+                b = next((q for q in f.neighbours(a) if frozenset((a, q)) not in fat), None)
+                if b is None:
+                    break
+                fat[frozenset((a, b))] = k ** .8
+                a = b
+                if len(f.neighbours(a)) != 2:
+                    break
         for a, b in f.edges:
             A, B = np.array(f.nodes[a][:2]), np.array(f.nodes[b][:2])
             d = B - A
             L = np.linalg.norm(d) + 1e-9
             A, B = A + d / L * min(f.nodes[a][2], L), B - d / L * min(f.nodes[b][2], L)
-            p.setPen(self._limb_pen(a, b, 5))
+            p.setPen(self._limb_pen(a, b, 5 * fat.get(frozenset((a, b)), 1.0)))
             p.drawLine(QPointF(*A), QPointF(*B))
         hot = f.node_at(self.hover, 16) if self.hover and self.tool != "draw" else None
         tips = set(f.tips())
@@ -426,15 +453,17 @@ class Viewer(QWidget):
         self.setMinimumSize(420, 380)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.plan = self.step = None
-        self.t, self.spin, self.grab = 1.0, None, None
+        self.t, self.spin, self.grab, self.zoom, self.shift = 1.0, None, None, 1.0, QPointF(0, 0)
         self.timer = QTimer(self)
         self.timer.setInterval(33)
         self.timer.timeout.connect(self._tick)
 
     def show_step(self, plan, step, animate=True):
-        kind = lambda q: q is not None and q.kind == "finish"
+        kind = lambda q: draw.spin_of(plan, q) if q is not None and plan.model else None
         if kind(step) != kind(self.step) or plan is not self.plan:
             self.spin = None                            # each kind of picture has its own best angle
+        if step is not self.step:
+            self.zoom, self.shift = 1.0, QPointF(0, 0)
         self.plan, self.step = plan, step
         self.timer.stop()
         self.t, self.last = 1.0, draw.length(plan, step) if step is not None else 0
@@ -448,8 +477,24 @@ class Viewer(QWidget):
         """Is this animation still being worked out?"""
         return self.step is not None and self.step.kind == "collapse" and not self.plan.moving
 
+    def wheelEvent(self, e):
+        """Zoom towards the pointer."""
+        if self.step is None:
+            return
+        old = self.zoom
+        self.zoom = min(8.0, max(1.0, old * 1.0015 ** e.angleDelta().y()))
+        at = e.position() - QPointF(self.width() / 2, self.height() / 2)
+        self._shift(at - (at - self.shift) * (self.zoom / old))
+        e.accept()
+
+    def _shift(self, to):
+        """Move the zoomed picture, but never out of sight."""
+        w, h = self.width() / 2 * (self.zoom - 1), self.height() / 2 * (self.zoom - 1)
+        self.shift = QPointF(min(w, max(-w, to.x())), min(h, max(-h, to.y())))
+        self.update()
+
     def reset(self):
-        self.spin = None
+        self.spin, self.zoom, self.shift = None, 1.0, QPointF(0, 0)
         self.update()
 
     def mouseDoubleClickEvent(self, _):
@@ -482,8 +527,11 @@ class Viewer(QWidget):
         if self.grab is not None:
             d = e.position() - self.grab
             self.grab = e.position()
+            if self.step is not None and self.step.kind not in ("collapse", "finish"):
+                self._shift(self.shift + d)
+                return
             pose = self.step is not None and self.step.kind == "finish"
-            a, b = self.spin or (draw.FINISH_SPIN if pose else (-0.5, 0.95))
+            a, b = self.spin or (draw.spin_of(self.plan, self.step) if self.step is not None else (-0.5, 0.95))
             self.spin = ([a - d.x() * .01, min(1.5, max(-1.5, b + d.y() * .01))] if pose else
                          [a + d.x() * .01, min(1.55, max(-.2, b - d.y() * .01))])
             self.update()
@@ -500,7 +548,14 @@ class Viewer(QWidget):
             p.drawText(QRectF(self.rect()), Qt.AlignCenter, "Folding a sheet in simulation…\nThe animation appears here as soon as it is ready.")
         elif self.step is not None:
             draw.FAST = self.timer.isActive() or self.grab is not None
-            draw.step(p, QRectF(self.rect()).adjusted(14, 14, -14, -14), self.plan, self.step, 1.0, self.t, self.spin)
+            edge = QPainterPath()
+            edge.addRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 9, 9)
+            p.setClipPath(edge)
+            mid = QPointF(self.width() / 2, self.height() / 2)
+            p.translate(mid + self.shift)
+            p.scale(self.zoom, self.zoom)
+            p.translate(-mid)
+            draw.step(p, QRectF(self.rect()).adjusted(8, 8, -8, -8), self.plan, self.step, 1.0, self.t, self.spin)
             draw.FAST = False
 
 
@@ -535,7 +590,7 @@ class Card(QPushButton):
             q.setRenderHint(QPainter.Antialiasing)
             r = QRectF(0, 0, 112, 112)
             if self.plan.model:
-                draw.finished(q, r, self.plan, u=.8, thumb=True)
+                draw.finished(q, r, self.plan, u=.8, thumb=True, slim=self.plan.pose)
             else:
                 draw.layers(q, r, self.plan, self.plan.steps[-1].data, .8, True)
             q.end()
@@ -579,8 +634,9 @@ class Worker(QThread):
 
 
 GRIDS = (8, 16, 32)
+SIDE = 320                      # width of the text beside the picture
 SMALLEST = 0.9                  # cm: smaller grid squares are hard to fold by hand
-KEEP = {8: (.07, 8), 16: (.03, 12), 32: (.02, 24)}      # tips to keep: at least this share of the figure, at most this many
+KEEP = {8: (.07, 8), 16: (.03, 12), 32: (.015, 24)}      # tips to keep: at least this share of the figure, at most this many
 
 
 def fitting_grid(paper):
@@ -673,7 +729,7 @@ def read_drawing(job):
         pair = {}
         for a, b in f.twins:
             pair[a], pair[b] = b, a
-        return nodes, edges, names, pair, set(f.alone), lambda t: parts.plain_girth(t, job.get("stout", .5))
+        return nodes, edges, names, pair, set(f.alone), lambda t: parts.plain_girth(t, job.get("stout", .5), f.thick)
     up = [[(x, -y) for x, y in o] for o in job["outlines"]]
     m = job.get("marks") or {}
     f = parts.Figure(up, job["detail"], m.get("body"), m.get("pairs", ()), m.get("single", ()), m.get("double", ()))
@@ -685,19 +741,36 @@ def one_plan(job, t, M, axis, level, asked, flip):
     """The fold of one tree on one grid with one axis, or None if it doesn't fit."""
     s = t.symmetry
     partner = [t.leaves.index(s.twin[n]) for n in t.leaves] if s else None
-    got = grid.layouts(t, M, partner, axis)
-    if not got:
+    drawn, on = np.array([e.length for e in t.limbs]), set(s.spine) if s else set()
+    body = [k for k, e in enumerate(t.limbs) if e.u in on and e.v in on]
+    thick = max(max(w for _, w in t.girth[k]) for k in body or range(len(t.limbs)))
+    options, problem = [], None
+    for points, lengths, scale in grid.layouts(t, M, partner, axis):
+        off = np.abs(lengths - drawn * scale).sum() / lengths.sum()
+        if M == 4 and not asked and off > .3:
+            continue                                    # too coarse to look like the drawing
+        deep = min(max(1, int(np.ceil(thick * scale * 2 - .25))), M)    # pleats as deep as the drawn body
+        try:
+            g = grid.GridPattern(t, points, lengths, M, axis, partner, deep)
+        except engine.FigureError as e:
+            problem = e
+            continue
+        goal = np.array([thick * scale * 2] * len(body)) if body else np.ones(1)
+        got = np.array([g.widths(k).max() for k in body]) if body else np.ones(1)
+        thin = 1 - float(np.minimum(got, goal).sum() / goal.sum())
+        work = sum(mv == "?" for mv, _ in g.edges.values()) / (4 * M * M)
+        options.append((work + 2 * off + 1.5 * thin - 1.2 * scale / max(1e-9, M / t.D.max()), len(options), g, scale))
+    # the least folding for a figure that is still big, thick and true to the drawing
+    for _, _, g, scale in sorted(options, key=lambda q: q[:2]):
+        try:
+            g.settle()
+            break
+        except engine.FigureError as e:
+            problem = e
+    else:
+        if problem:
+            raise problem
         return None
-    points, lengths, scale = got
-    drawn = np.array([e.length for e in t.limbs]) * scale
-    if M == 4 and not asked and np.abs(lengths - drawn).sum() > .3 * lengths.sum():
-        return None                                     # too coarse to look like the drawing
-    # pleats as deep as the drawn body
-    on = set(s.spine) if s else set()
-    body = [max(w for _, w in t.girth[k]) for k, e in enumerate(t.limbs) if e.u in on and e.v in on]
-    thick = max(body or [max(w for _, w in row) for row in t.girth]) * scale * 2
-    deep = min(max(1, int(np.ceil(thick - .25))), M)
-    g = grid.GridPattern(t, points, lengths, M, axis, partner, deep).settle()
     return GridPlan(g, scale, job["paper"], level, flip, job.get("one_colour", False))
 
 
@@ -1114,6 +1187,7 @@ class Window(QMainWindow):
             self.canvas.snapshot()
             if self.canvas.mode == "stick":
                 self.canvas.figure = copy.deepcopy(FIGURES[t])
+                self.stout.setValue(10 if t == "Mantis" else 45)
             else:
                 self.canvas.outlines, self.canvas.marks = copy.deepcopy(SHAPES[t] if isinstance(SHAPES[t][0], list) else [SHAPES[t]]), {}
             self.canvas.lines.pop(self.canvas.mode, None)
@@ -1125,6 +1199,7 @@ class Window(QMainWindow):
             return
         c = self.canvas
         c.skeleton = c.symmetry = c.parts = None
+        c.twin_pairs = []
         c.skipped, self.rungs = set(), []
         G = self._show_cost()
         text, name = "", "soft"
@@ -1164,7 +1239,7 @@ class Window(QMainWindow):
                 text += ("\n\nTip: draw the body, each leg and each fin as separate outlines. They may overlap."
                          if c.mode == "shape" and len(c.outlines) == 1 else "")
                 if c.mode == "stick":
-                    text += "\n\nDouble-click a tip to name it or give it the back colour."
+                    text += "\n\nDouble-click a tip to set the thickness of its limb, name it or give it the back colour."
         except engine.FigureError as e:
             text, name = str(e), "error"
             if c.mode == "shape":
@@ -1194,6 +1269,7 @@ class Window(QMainWindow):
                 k += 1
                 marks[n] = marks[m] = str(k)
         self.canvas.symmetry = lines, marks
+        self.canvas.twin_pairs = [(n, m) for n, m in sym.twin.items() if n < m and n in tree.leaves]
 
     def _refresh(self):
         if not hasattr(self, "find"):
@@ -1317,9 +1393,8 @@ class Window(QMainWindow):
         self.big = Viewer()
         right.addWidget(self.big, 1)
         self.caption = label("", "soft")
-        right.addWidget(self.caption)
         end = QHBoxLayout()
-        end.addStretch()
+        end.addWidget(self.caption, 1)
         end.addWidget(button("Start folding", lambda: self.go(2), "go"))
         right.addLayout(end)
         row.addLayout(right, 1)
@@ -1361,7 +1436,7 @@ class Window(QMainWindow):
         row.setSpacing(20)
         left = QVBoxLayout()
         self.steps = QListWidget()
-        self.steps.setFixedWidth(330)
+        self.steps.setFixedWidth(290)
         self.steps.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.steps.setTextElideMode(Qt.ElideRight)
         self.steps.currentRowChanged.connect(self.show_step)
@@ -1374,26 +1449,23 @@ class Window(QMainWindow):
         save.setMenu(menu)
         left.addWidget(save)
         row.addLayout(left)
-        right = QVBoxLayout()
         self.step_title = label("", "h1")
-        right.addWidget(self.step_title)
         self.stage = Viewer()
-        right.addWidget(self.stage, 1)
         self.step_text = label("")
         self.step_text.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         self.step_text.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.step_text.setContentsMargins(2, 2, 8, 2)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setFixedHeight(156)
         holder = QWidget(objectName="page")
         h = QVBoxLayout(holder)
         h.setContentsMargins(0, 0, 0, 0)
         h.addWidget(self.step_text)
         scroll.setWidget(holder)
         self.text_scroll = scroll
-        right.addWidget(scroll)
-        nav = QHBoxLayout()
+        self.nav = QWidget(objectName="page")
+        nav = QHBoxLayout(self.nav)
+        nav.setContentsMargins(0, 0, 0, 0)
         self.back = button("Back", lambda: self.move(-1))
         self.replay = button("Play again", lambda: self.stage.replay())
         self.next = button("Next step", lambda: self.move(1), "go")
@@ -1401,8 +1473,11 @@ class Window(QMainWindow):
         nav.addWidget(self.replay)
         nav.addStretch()
         nav.addWidget(self.next)
-        right.addLayout(nav)
-        row.addLayout(right, 1)
+        self.fold_grid = QGridLayout()
+        self.fold_grid.setHorizontalSpacing(20)
+        row.addLayout(self.fold_grid, 1)
+        self.wide = None
+        self._arrange(True)
         return page
 
     def show_step(self, k):
@@ -1418,8 +1493,37 @@ class Window(QMainWindow):
         self.replay.setVisible(draw.length(self.plan, s) > 0)
         self.stage.show_step(self.plan, s, self.pages.currentIndex() == 2)
 
+    def _arrange(self, wide):
+        """Fold page: text beside the picture, or under it, whichever leaves the bigger picture."""
+        if wide == self.wide:
+            return
+        self.wide, g = wide, self.fold_grid
+        for w in (self.step_title, self.stage, self.text_scroll, self.nav):
+            g.removeWidget(w)
+        for k in range(4):
+            g.setRowStretch(k, 0)
+        self.text_scroll.setFixedHeight(156) if not wide else (self.text_scroll.setMinimumHeight(80), self.text_scroll.setMaximumHeight(16777215))
+        for w in (self.step_title, self.text_scroll, self.nav):
+            w.setMinimumWidth(SIDE if wide else 0)
+            w.setMaximumWidth(SIDE if wide else 16777215)
+        if wide:
+            g.addWidget(self.stage, 0, 0, 3, 1)
+            for k, w in enumerate((self.step_title, self.text_scroll, self.nav)):
+                g.addWidget(w, k, 1)
+            g.setRowStretch(1, 1)
+        else:
+            for k, w in enumerate((self.step_title, self.stage, self.text_scroll, self.nav)):
+                g.addWidget(w, k, 0)
+            g.setRowStretch(1, 1)
+        g.setColumnStretch(0, 1)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        w, h = self.width() - 40 - 290 - 20, self.height() - 100
+        self._arrange(min(w - SIDE - 20, h) > min(w, h - 256))
+
     def _step_text(self, s):
-        turn = "\n\nDrag the picture to look around it." if s.kind in ("collapse", "finish") else ""
+        turn = "\n\nDrag the picture to look around it." if s.kind in ("collapse", "finish") else "\n\nScroll on the picture to zoom in, drag to move it, double-click to go back." if s.kind in ("sheet", "limb") else ""
         self.step_text.setText(s.text + turn)
 
     def move(self, d):

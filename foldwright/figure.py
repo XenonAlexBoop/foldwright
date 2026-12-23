@@ -19,6 +19,7 @@ class Figure:
         self.edges = []         # [a, b]
         self.names = {}
         self.flip = set()       # tips that show the back colour
+        self.thick = {}         # tip -> how much thicker than usual its limb is
         self.twins = []         # pairs of tips the person set
         self.alone = set()      # tips the person keeps on the axis
         self._next = 0
@@ -174,6 +175,7 @@ class Figure:
                 del self.nodes[k]
         self.names = {k: v for k, v in self.names.items() if k in self.nodes}
         self.flip &= set(self.nodes)
+        self.thick = {k: v for k, v in self.thick.items() if k in self.nodes}
         self.alone &= set(self.nodes)
         self.twins = [t for t in self.twins if t[0] in self.nodes and t[1] in self.nodes]
         return True
@@ -212,7 +214,8 @@ class Figure:
 
     def to_json(self):
         return {"nodes": {str(k): v for k, v in self.nodes.items()}, "edges": self.edges,
-                "names": {str(k): v for k, v in self.names.items()}, "flip": sorted(self.flip), "twins": self.twins, "alone": sorted(self.alone)}
+                "names": {str(k): v for k, v in self.names.items()}, "flip": sorted(self.flip), "twins": self.twins, "alone": sorted(self.alone),
+                "thick": {str(k): v for k, v in self.thick.items()}}
 
     @classmethod
     def from_json(cls, d):
@@ -224,19 +227,23 @@ class Figure:
         g.names = {int(k): str(v) for k, v in d.get("names", {}).items()}
         g.flip = {int(k) for k in d.get("flip", [])}
         g.twins = [[int(a), int(b)] for a, b in d.get("twins", [])]
+        g.thick = {int(k): min(4.0, max(.25, float(v))) for k, v in d.get("thick", {}).items()}
         g.alone = {int(k) for k in d.get("alone", [])}
         g._next = max(g.nodes, default=0)
         return g
 
 
-def _make(nodes, edges, names):
-    return Figure.from_json({"nodes": {k: (list(v) + [0])[:3] for k, v in nodes.items()}, "edges": edges, "names": names})
+def _make(nodes, edges, names, thick=None):
+    return Figure.from_json({"nodes": {k: (list(v) + [0])[:3] for k, v in nodes.items()}, "edges": edges, "names": names, "thick": thick or {}})
 
 
 FIGURES = {
     "T. rex": _make({1: (-251, -128), 2: (-195, -124), 3: (-232, -105), 4: (-194, -140), 5: (-172, -139), 6: (-186, -123), 7: (-143, -120), 8: (-117, -59), 9: (-129, -60), 10: (-150, -60), 11: (-159, -49), 12: (-169, -42), 13: (-174, -39), 14: (-162, -32), 15: (-152, -36), 16: (-130, -46), 17: (-129, -31), 18: (-139, -20), 19: (-128, -16), 20: (-117, -19), 21: (12, -31), 22: (69, -5), 23: (251, 38), 24: (-39, 8), 25: (-6, 58), 26: (21, 53), 27: (5, 104), 28: (-24, 110), 29: (-45, 115), 30: (-21, 125), 31: (-4, 141), 32: (5, 7), 33: (39, 48), 34: (59, 44), 35: (49, 97), 36: (25, 104), 37: (37, 113), 38: (31, 122), 39: (56, 138)},
                     [[1, 2], [2, 6], [3, 6], [4, 6], [5, 6], [6, 7], [7, 8], [8, 9], [9, 10], [10, 11], [11, 12], [12, 13], [11, 14], [11, 15], [8, 16], [16, 17], [17, 18], [17, 19], [17, 20], [8, 21], [21, 22], [22, 23], [21, 24], [24, 25], [25, 26], [26, 27], [27, 28], [28, 29], [27, 30], [27, 31], [21, 32], [32, 33], [33, 34], [34, 35], [35, 36], [35, 37], [37, 38], [35, 39]],
                     {}),
+    "Mantis": _make({1: (-243, -114), 2: (-198, -93), 3: (-120, -57), 4: (15, 7), 5: (233, 110), 6: (-241, -73), 7: (-210, -139), 8: (-80, 14), 9: (-163, 15), 10: (-210, -50), 11: (-40, -70), 12: (-92, -135), 13: (-173, -130), 14: (-38, 53), 15: (-125, 58), 16: (-160, 89), 17: (17, -63), 18: (-35, -133), 19: (-34, -180), 20: (32, 93), 21: (60, 162), 22: (28, 200), 23: (91, -35), 24: (163, -57), 25: (172, -106), 26: (189, 175), 27: (256, 34)},
+                    [[1, 2], [2, 3], [3, 4], [4, 5], [2, 6], [2, 7], [3, 8], [8, 9], [9, 10], [3, 11], [11, 12], [12, 13], [4, 14], [14, 15], [15, 16], [4, 17], [17, 18], [18, 19], [4, 20], [20, 21], [21, 22], [4, 23], [23, 24], [24, 25], [4, 26], [4, 27]],
+                    {1: 'head', 5: 'abdomen'}, {5: 3.2, 26: 2.8, 27: 2.8, 10: 2.4, 13: 2.4, 22: 1.5, 25: 1.5, 16: 1.5, 19: 1.5, 6: 2.0, 7: 2.0, 1: 1.8}),
     "Person": _make({1: (0, 60), 2: (0, -70), 3: (0, -135, 32), 4: (-75, -20), 5: (-120, 30), 6: (75, -20), 7: (120, 30),
                      8: (-55, 200), 9: (55, 200)},
                     [[1, 2], [2, 3], [2, 4], [4, 5], [2, 6], [6, 7], [1, 8], [1, 9]],

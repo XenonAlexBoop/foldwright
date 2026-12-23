@@ -14,6 +14,7 @@ import numpy as np
 from .engine import FigureError, Limb, Tree
 
 
+SAME_SIDE = 0.01                # price of a pair drawn on one side of the body: left goes with right if it can
 LONELY = 0.06                   # price of a tip without a twin: the axis has little room
 
 
@@ -32,7 +33,7 @@ def _length(t, a, b):
 
 class _Matcher:
     def __init__(self, t, pair, single):
-        self.t, self.memo, self.hang = t, {}, {}
+        self.t, self.memo, self.hang, self.sides = t, {}, {}, False
         self.pair = {a: b for a, b in (pair or {}).items() if a in t.adj and b in t.adj}
         self.single = set(single or ())
 
@@ -83,25 +84,36 @@ class _Matcher:
         t = self.t
 
         def split(kids):
+            """(cost, pairs, singles, price of pairs on one side)."""
             if not kids:
-                return 0.0, [], []
+                return 0.0, [], [], 0.0
             a, rest = kids[0], kids[1:]
             nodes = self.branch(n, a)
             best = None
             if not any(q in self.pair and self.pair[q] not in nodes for q in nodes):
                 loose = sum(len(t.adj[q]) == 1 and q not in self.single for q in nodes)
-                c, p, s = split(rest)
-                best = (c + LONELY * loose * t.total, p, [a] + s) if c is not None else None
+                got = split(rest)
+                best = (got[0] + LONELY * loose * t.total, got[1], [a] + got[2], got[3]) if got else None
             for i, b in enumerate(rest):
                 m = self.match(n, a, n, b)
-                if m:
-                    c, p, s = split(rest[:i] + rest[i + 1:])
-                    if c is not None and (best is None or c + m[0] < best[0]):
-                        best = (c + m[0], [(a, b, m)] + p, s)
-            return best or (None, None, None)
+                got = split(rest[:i] + rest[i + 1:]) if m else None
+                if got:
+                    side = got[3] + (SAME_SIDE * t.total if self.sides and ahead and flank(a) == flank(b) and self.pair.get(a) != b else 0.0)
+                    if best is None or got[0] + m[0] + side < best[0] + best[3]:
+                        best = (got[0] + m[0], [(a, b, m)] + got[1], got[2], side)
+            return best
 
         kids = [k for k, _ in t.adj[n] if k not in used]
-        out = split(kids) if len(kids) <= 8 else (None, None, None)
+        ahead = [t._angle(n, q) for q in used]          # which side of the body each limb is drawn on
+        axis = ahead[0] if ahead else 0.0
+        if len(ahead) == 2:                             # the body runs through here
+            axis = np.arctan2(np.sin(ahead[0]) - np.sin(ahead[1]), np.cos(ahead[0]) - np.cos(ahead[1]))
+
+        def flank(a):
+            far = max(self.branch(n, a), key=lambda q: np.hypot(*np.subtract(t.pos[q], t.pos[n])))
+            return np.sign(np.sin(t._angle(n, far) - axis))
+        got = split(kids) if len(kids) <= 8 else None
+        out = got[:3] if got else (None, None, None)
         self.hang[key] = out
         return out
 
@@ -168,6 +180,18 @@ def find(t, pair=None, single=None, limit=0.14, line=None):
             if best is None or score < best[0]:
                 best = (score, Symmetry(path, twin, off / t.total, pairs, alone))
     if best:
+        # the axis is settled; now left goes with right wherever limbs of like length allow it
+        sym, M.sides, M.hang = best[1], True, {}
+        path, twin, pairs, alone = sym.spine, {n: n for n in sym.spine}, [], []
+        for k, n in enumerate(path):
+            _, ps, ss = M.hanging(n, set(path[max(0, k - 1):k + 2]) - {n})
+            for a, b, m in ps:
+                pairs.append((n, a, b))
+                twin.update(m[1])
+            for a in ss:
+                alone.append((n, a))
+                twin.update({q: q for q in M.branch(n, a)})
+        sym.twin, sym.pairs, sym.singles = twin, pairs, alone
         best[1].score = best[0] / t.total
         if not ends:
             _extend(t, best[1])

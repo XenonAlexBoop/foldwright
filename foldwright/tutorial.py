@@ -144,6 +144,11 @@ class GridPlan(Plan):
         return f"{self.letter[n]} ({self.tree.names[n]})" if self.tree.names.get(n) else self.letter[n]
 
     @property
+    def pose(self):
+        """How far the finished figure is shaped: standing, if it has legs for it."""
+        return 3.0 if self.model.legs else 2.0
+
+    @property
     def moving(self):
         """Has the folding been simulated yet?"""
         return self._frames is not None
@@ -220,7 +225,7 @@ class GridPlan(Plan):
                        "Start with the front colour facing you. It ends up on the outside. ")
                     + "\n\nThere is nothing to measure. First you fold a grid by bringing edges onto creases. Every later crease is part of that "
                     "grid, or a diagonal through its corners. Red dash-dot lines are mountain folds, blue dashed lines are valley folds.",
-                    "finish", {"done": None})]
+                    "finish", {"done": None, "slim": self.pose})]
         out += self.start() + self.grid_steps()
         ridge = self.diagonals
         if self.axis == "diagonal":
@@ -345,8 +350,12 @@ class GridPlan(Plan):
         if turned and not self.one_colour:
             out.append(Step("Show the back colour", "Open each of these tips slightly and turn it inside out, so the hidden colour comes outside:\n"
                             + "\n".join("•  " + x for x in turned), "finish", {"done": len(moves), "mark": [t.adj[n][0][1] for n in t.leaves if n in self.flip]}))
+        if self.model.legs:
+            out.append(Step("Stand it on its legs", "Fold every leg up a little where it leaves the body, and sharply down at the knee, so the tips touch the table. "
+                            "Press the body into a low roof along its middle. Lift the other limbs slightly.\n\nBend each leg by the same amount and it will stand on its own.",
+                            "finish", {"done": len(moves), "slim": 3.0}))
         out.append(Step("Finish the shape", "Narrow the tips to points. Open the layers of the body a little to give it volume.\n\n"
-                        "This is the finished base in the pose you drew. Rounding and expression are up to you.", "finish", {"done": None}))
+                        "This is the finished base in the pose you drew. Rounding and expression are up to you.", "finish", {"done": None, "slim": self.pose}))
         for a, b in zip(out, out[1:]):                  # each of these pictures moves on from the one before
             if a.kind == b.kind == "finish":
                 was, now = [(len(moves) if q.data.get("done") is None else q.data["done"], q.data.get("slim", 2.0)) for q in (a, b)]

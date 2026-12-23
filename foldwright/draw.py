@@ -112,7 +112,7 @@ def _creases(p, fr, plan, which, w):
 def sheet(p, rect, plan, data, u=1.0, thumb=False, limbs=None, seen=()):
     """The open sheet with its grid.  Coordinates are grid lines."""
     G = plan.G
-    fr = Frame(rect, (0, 0), (G, G), 6 * u if thumb else 32 * u)
+    fr = Frame(rect, (0, 0), (G, G), 6 * u if thumb else 28 * u)
     p.setPen(pen(INK, 1.6 * u))
     p.setBrush(tint(PAPER["front"], .86 if limbs else .8))
     p.drawPolygon(fr.poly([(0, 0), (G, 0), (G, G), (0, G)]))
@@ -395,7 +395,7 @@ def paper(p, rect, tris, face, u=1.0, margin=42.0, white=(), dim=(), lines=True,
     lo, hi = box or (T[:, :, :2].min((0, 1)), T[:, :, :2].max((0, 1)))
     fr = Frame(rect, lo, hi, margin * u)
     dev = p.device().devicePixelRatioF() * max(abs(p.transform().m11()), .2)
-    q = min(1.0, 620 / max(rect.width(), rect.height())) if FAST else max(1.0, min(4.0, 2 * dev))
+    q = min(1.0, 620 / max(rect.width(), rect.height())) if FAST else max(1.0, min(4.0, 2 * dev, math.sqrt(4e6 / max(1.0, rect.width() * rect.height()))))
     W, H = max(2, int(rect.width() * q)), max(2, int(rect.height() * q))
     a, b = fr(np.zeros(2)), fr(np.ones(2))
     sx, sy = (b.x() - a.x()) * q, (b.y() - a.y()) * q
@@ -515,11 +515,19 @@ def solid(p, rect, plan, t, spin=(-0.5, 0.95), u=1.0, labels=True):
         _labels(p, fr, rect, spots, u)
 
 
-FINISH_SPIN = (-0.32, 0.16)
+FINISH_SPIN, STAND_SPIN = (-0.32, 0.16), (0.4, -0.52)
 
 
-def finished(p, rect, plan, spin=FINISH_SPIN, u=1.0, thumb=False, labels=True, done=None, mark=None, slim=2.0, was=None, t=1.0):
+def spin_of(plan, s):
+    """The angle a step's picture is first seen from."""
+    if s.kind != "finish":
+        return (-0.5, 0.95)
+    return STAND_SPIN if s.data.get("slim", 2.0) > 2 else FINISH_SPIN
+
+
+def finished(p, rect, plan, spin=None, u=1.0, thumb=False, labels=True, done=None, mark=None, slim=2.0, was=None, t=1.0):
     """The folded paper in the pose of the drawing.  was: (done, slim) of the step before; t runs from there to here."""
+    spin = spin or (STAND_SPIN if slim > 2 else FINISH_SPIN)
     T, limb, face, tips = plan.shape(done, slim)
     lo, hi = T.min((0, 1)), T.max((0, 1))
     if was:
@@ -567,7 +575,7 @@ def step(p, rect, plan, s, u=1.0, t=1.0, spin=None):
     elif s.kind == "collapse":
         solid(p, rect, plan, d["from"] + (d["to"] - d["from"]) * t, spin or (-0.5, 0.95), u)
     elif s.kind == "finish":
-        finished(p, rect, plan, spin or FINISH_SPIN, u, done=d.get("done"), mark=d.get("mark"), slim=d.get("slim", 2.0), was=d.get("was"), t=t)
+        finished(p, rect, plan, spin or spin_of(plan, s), u, done=d.get("done"), mark=d.get("mark"), slim=d.get("slim", 2.0), was=d.get("was"), t=t)
 
 
 # ------------------------------------------------------------------ files

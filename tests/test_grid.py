@@ -16,7 +16,7 @@ for i in range(40):
     t = symmetry.arrange(t, s) if s else t
     par = [t.leaves.index(s.twin[l]) for l in t.leaves] if s else None
     for ax in (("diagonal", "book") if s else (None,)):
-        t0 = time.time(); r = grid.layouts(t, 8, par, ax)
+        t0 = time.time(); r = next(iter(grid.layouts(t, 8, par, ax)), None)
         if not r: none += 1; continue
         try: g = grid.GridPattern(t, r[0], r[1], 8, ax, par, 1 + i % 4).settle()
         except engine.FigureError as e: bad += 1; print("refused:", e); continue

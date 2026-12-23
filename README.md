@@ -1,6 +1,12 @@
 # Foldwright
 
-Draw a stick figure or a shape. Foldwright works out how to fold a sheet of paper into those proportions and teaches you the folds.
+**Draw anything. Fold it from one square of paper.**
+
+Sketch a stick figure or a shape. Foldwright finds how to fold it from a single uncut sheet, then teaches you every fold. It is free and works offline.
+
+![A mantis goes from a sketch to creases, folds up from a flat sheet and stands on its legs](docs/img/mantis.gif)
+
+*This mantis started as a stick figure with twelve limb ends. The app found the 138 creases and folded the sheet in simulation, without paper ever passing through paper. It is in the app: pick **Mantis** from the examples.*
 
 [![Download for Windows](docs/download-button.svg)](https://github.com/XenonAlexBoop/foldwright/releases/latest/download/Foldwright-Setup.exe)
 
@@ -8,12 +14,13 @@ Draw a stick figure or a shape. Foldwright works out how to fold a sheet of pape
 
 Python is not needed. Everything is inside the download.
 
-**[Start it](#start-it)** · **[Use it](#use-it)** · **[How it works](#the-idea-behind-it)** · **[Limits](#limits)** · **[Example tutorial: a shark (PDF)](docs/example-tutorial.pdf)** · **[All versions](https://github.com/XenonAlexBoop/foldwright/releases)**
+**[Start it](#start-it)** · **[Use it](#use-it)** · **[How it works](#the-idea-behind-it)** · **[Limits](#limits)** · **[Example tutorial: the mantis (PDF)](docs/example-tutorial.pdf)** · **[All versions](https://github.com/XenonAlexBoop/foldwright/releases)**
 
 ![The options page](docs/img/step-choose.png)
 
 | Your drawing | Crease pattern | Finished figure |
 |---|---|---|
+| ![Stick figure of a mantis](docs/img/mantis-draw.png) | ![Crease pattern of the mantis](docs/img/mantis-pattern.png) | ![Folded mantis](docs/img/mantis-pose.png) |
 | ![Outline of a shark](docs/img/shark-draw.png) | ![Crease pattern of the shark](docs/img/shark-pattern.png) | ![Folded shark](docs/img/shark-pose.png) |
 | ![Stick figure of a T. rex](docs/img/t-rex-draw.png) | ![Crease pattern of the T. rex](docs/img/t-rex-pattern.png) | ![Folded T. rex](docs/img/t-rex-pose.png) |
 
@@ -48,21 +55,21 @@ With [Python 3.10 or newer](https://www.python.org/downloads/), [download the so
 | ![Draw screen](docs/img/step-draw.png) | ![Choose screen](docs/img/step-choose.png) | ![Fold screen](docs/img/step-fold.png) |
 
 1. **Draw.** Two ways:
-   - *Stick figure:* each stroke is a limb and a circle is a head. The *Body thickness* slider sets how chunky it gets.
+   - *Stick figure:* each stroke is a limb and a circle is a head. The *Body thickness* slider sets how chunky it gets. Double-click a tip to make just that limb thicker or thinner.
    - *Shape:* draw the body, each leg, each fin and the tail as separate outlines. They may overlap. The app uses their real thickness.
 
    The app marks the axis of symmetry and gives both limbs of a pair the same number. If it guessed wrong, pick the *Symmetry* tool and drag a line along the body: that becomes the axis. Or click a limb to pair it with another one, make a mirrored copy, or keep it on the axis. You can also choose the front and back colour of your paper.
    Under *Complexity* you decide how hard it gets. The app starts from what your paper allows (16 × 16 squares on a 20 cm sheet) and you can pick a coarser or finer grid. A slider sets how many limb ends to fold; the ones left out turn pale in your drawing.
 2. **Choose.** Compare the options: the axis of symmetry corner to corner or edge to edge, and a coarser grid with fewer folds when the figure fits on one.
-3. **Fold.** Every folding step is animated. Fold the grid, add the diagonals, gather the limbs, then bend them into the pose one at a time. *Save or print* gives you a PDF tutorial, a full-size template to fold directly on, and a FOLD file for https://origamisimulator.org
+3. **Fold.** Every folding step is animated. Fold the grid, add the diagonals, gather the limbs, then bend them into the pose one at a time. Insects and other figures seen from above end up standing on their legs. Scroll on a diagram to zoom in. *Save or print* gives you a PDF tutorial, a full-size template to fold directly on, and a FOLD file for https://origamisimulator.org
 
-Start with the **Bird** example and its 8 × 8 grid.
+New to origami? Start with the **Bird** example and its 8 × 8 grid.
 
 ## The idea behind it
 
 - A stick figure is a tree: limbs that meet at joints and end in tips.
 - The sheet is folded into a grid of 8, 16 or 32 squares. Every fold of the grid brings an edge onto a crease that is already there, so nothing is measured.
-- Every limb becomes a whole number of squares long. The app searches for the placement of the tips on grid points that makes the figure as large as possible. Two tips must be at least as far apart on the sheet as along the figure.
+- Every limb becomes a whole number of squares long. The app compares several placements of the tips on grid points and keeps the one with the least folding for a large, faithful figure. Two tips must be at least as far apart on the sheet as along the figure.
 - That placement decides every other crease, and all of them are grid lines or 45° diagonals through grid points. Origami designers call this *box pleating*.
 - The paper is pleated as deep as the drawn body is thick, so a whale gets a belly and a snake doesn't. Deeper pleats also mean fewer creases.
 - It looks for a body axis and left/right pairs, even in a side view. The axis of symmetry can run from corner to corner or from edge to edge, and you get both.

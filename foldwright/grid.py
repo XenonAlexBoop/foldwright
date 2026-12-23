@@ -135,13 +135,16 @@ def _tip_distances(tree, lengths):
     return L
 
 
-def layouts(tree, M, partner=None, axis=None):
-    """Best whole-number layout on an M x M sheet: (positions, limb lengths, scale) or None."""
+def layouts(tree, M, partner=None, axis=None, want=4):
+    """Good whole-number layouts on an M x M sheet: up to `want` of [(positions, limb lengths, scale)]."""
+    out = []
     for seed in range(1, 3 if M < 8 else 6):
         found = _try_layout(tree, M, partner, axis, 40, seed)
-        if found:
-            return found
-    return None
+        if found and not any(np.array_equal(found[0], f[0]) for f in out):
+            out.append(found)
+        if len(out) == want or out and M < 8:
+            break
+    return out
 
 
 def _try_layout(tree, M, partner, axis, tries, seed):

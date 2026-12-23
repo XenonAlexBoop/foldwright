@@ -125,7 +125,7 @@ if __name__ == "__main__":
             s = t.symmetry
             par = [t.leaves.index(s.twin[l]) for l in t.leaves] if s else None
             for ax in (("diagonal", "book") if s else (None,)):
-                r = grid.layouts(t, M, par, ax)
+                r = next(iter(grid.layouts(t, M, par, ax)), None)
                 for deep in (1, 2, 4) if r else ():
                     g = grid.GridPattern(t, r[0], r[1], M, ax, par, deep).settle()
                     ok = foldable(g)[0] and g.check() == (0.0, 0)

@@ -13,10 +13,11 @@ permissions:
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { os: windows-latest, file: Foldwright.exe }
-          - { os: macos-latest, file: Foldwright-Mac-AppleSilicon.zip }
+          - { os: macos-14, file: Foldwright-Mac-AppleSilicon.zip }
           - { os: macos-15-intel, file: Foldwright-Mac-Intel.zip }
           - { os: ubuntu-22.04, file: Foldwright-Linux.tar.gz }
     runs-on: ${{ matrix.os }}
@@ -86,6 +87,7 @@ jobs:
 
   release:
     needs: build
+    if: ${{ always() }}             # one stuck system must not hold back the others
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -96,5 +98,6 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          test -f files/Foldwright.exe
           v="v$(tr -d '[:space:]' < VERSION)"
           gh release create "$v" files/* --target "$GITHUB_SHA" --title "Foldwright $v" --notes "**Windows:** Foldwright.exe. **Mac:** AppleSilicon for M1 or newer, Intel for older Macs. **Linux:** Foldwright-Linux.tar.gz. Python is not needed."

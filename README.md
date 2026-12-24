@@ -60,7 +60,7 @@ With [Python 3.10 or newer](https://www.python.org/downloads/), [download the so
 |---|---|---|
 | ![Draw screen](docs/img/step-draw.png) | ![Choose screen](docs/img/step-choose.png) | ![Fold screen](docs/img/step-fold.png) |
 
-1. **Draw.** Two ways:
+1. **Draw.** A new drawing starts with the name of your model; you can change it at any time in the box on the right. Then draw it, in one of two ways:
    - *Stick figure:* each stroke is a limb and a circle is a head. The *Body thickness* slider sets how chunky it gets. The app guesses what every limb is (head, leg, wing, abdomen, branch...) and shows on your drawing how thick each one will be. Right-click a limb to correct it, or use the *Label* tool and drag its edge.
    - *Shape:* draw the body, each leg, each fin and the tail as separate outlines. They may overlap. The app uses their real thickness.
 
@@ -71,7 +71,7 @@ With [Python 3.10 or newer](https://www.python.org/downloads/), [download the so
 
    Under *How hard* you decide how difficult it gets. The app starts from what your paper allows (16 × 16 squares on a 20 cm sheet) and you can pick a coarser or finer grid. A slider sets how many limb ends to fold; the ones left out turn pale in your drawing.
 2. **Choose.** Compare the options: the axis of symmetry corner to corner or edge to edge, and a coarser grid with fewer folds when the figure fits on one. *Look for an easier version* compares dozens of slightly different versions in two or three minutes and keeps the one that folds best.
-3. **Fold.** Every folding step is animated, at the speed you choose. Fold the grid, add the diagonals, gather the limbs, then bend them into the pose one at a time. Insects and other figures seen from above end up standing on their legs. Scroll on a diagram to zoom in. *Save or print* gives you a PDF tutorial, a full-size template to fold directly on, and a FOLD file for https://origamisimulator.org
+3. **Fold.** Every folding step is animated, at the speed you choose. Fold the grid, add the diagonals, gather the limbs, then bend them into the pose one at a time. Insects and other figures seen from above end up standing on their legs. Scroll on a diagram to zoom in. At the last step, *Save model* asks where to keep it and makes a folder with your model's name holding the drawing, a PDF tutorial, a full-size template to fold directly on, and a FOLD file for https://origamisimulator.org (a *Shape* that only fits an outline fold has no template or FOLD file). The next model is offered the same place. *Single files* saves one of them on its own.
 
 ### Your work is kept
 
@@ -80,6 +80,7 @@ Close the app whenever you like. The next time, your drawing, the ways to fold i
 | Keys | |
 |---|---|
 | Ctrl+N, Ctrl+O, Ctrl+S | new, open, save |
+| Ctrl+M | save the model with all its files |
 | Ctrl+Z, Ctrl+Y | undo, redo |
 | Ctrl+Enter | find ways to fold it |
 | P, M, E, L, S | pencil, move, eraser, label, symmetry |
@@ -114,4 +115,4 @@ For drawn shapes it first finds the centre lines of the shape and treats those a
 
 ## Files
 
-`foldwright/engine.py` reading the drawing · `grid.py` placement and creases · `layers.py` stacking check · `shapes.py` outlines · `symmetry.py` axis and pairs · `parts.py` separate outlines and thickness · `roles.py` what each limb is · `subjects.py` drawings to start from · `model.py` finished figure · `simulate.py` folding animation · `figure.py` drawing · `tutorial.py` steps · `draw.py` pictures and PDFs · `update.py` updates · `planner.py` choosing how to fold · `app.py` window · `canvas.py` the drawing sheet · `views.py` pictures and cards · `theme.py` light and dark · `store.py` what is remembered · `tests/` checks
+`foldwright/engine.py` reading the drawing · `grid.py` placement and creases · `layers.py` stacking check · `shapes.py` outlines · `symmetry.py` axis and pairs · `parts.py` separate outlines and thickness · `roles.py` what each limb is · `subjects.py` drawings to start from · `model.py` finished figure · `simulate.py` folding animation · `figure.py` drawing · `tutorial.py` steps · `draw.py` pictures and PDFs · `update.py` updates · `planner.py` choosing how to fold · `app.py` window · `canvas.py` the drawing sheet · `views.py` pictures and cards · `theme.py` light and dark · `store.py` what is remembered · `library.py` saving a finished model · `tests/` checks

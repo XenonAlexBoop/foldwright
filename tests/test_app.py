@@ -10,9 +10,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QFileDialog, QMessageBox  # noqa: E402
+from PySide6.QtWidgets import QDialog, QFileDialog, QInputDialog, QMessageBox  # noqa: E402
 
-from foldwright import store  # noqa: E402
+from foldwright import library, store  # noqa: E402
 from foldwright.app import HOME, Window, make_app  # noqa: E402
 
 app = make_app()
@@ -22,6 +22,8 @@ answer = [QMessageBox.Discard]
 QMessageBox.exec = lambda box: (asked.append(box.text()), answer[0])[1]
 QMessageBox.warning = staticmethod(lambda *a: asked.append(a[2]))
 QMessageBox.information = staticmethod(lambda *a: asked.append(a[2]))
+QInputDialog.getText = staticmethod(lambda *a, **k: ("", True))         # nothing here may wait for a person
+QDialog.exec = lambda d: QDialog.Rejected
 
 
 def check(ok, what):
@@ -162,6 +164,75 @@ second.close()
 w.close()
 w = window("keys")
 check(w.keep.first, "the next start keeps the work again")
+w.close()
+
+# a named model, saved as a folder of its own
+asked.clear()
+QInputDialog.getText = staticmethod(lambda *a, **k: ("Rex: the 1st?", True))
+QMessageBox.question = staticmethod(lambda *a: (asked.append(a[2]), QMessageBox.Yes)[1])
+QDialog.exec = lambda d: QDialog.Accepted
+w = window("model")
+w.new_drawing("stick")
+check(w.name == "Rex: the 1st?" and w.name_edit.text() == w.name, "a new drawing is asked its name")
+QInputDialog.getText = staticmethod(lambda *a, **k: ("", False))
+w._from_gallery("Fish")
+check(w.name == "Fish", "an example brings its name")
+w.name_edit.clear()
+QTest.keyClicks(w.name_edit, "Melc mare")
+check(w.name == "Melc mare" and w.canvas.tool == "draw", "typing a name does not pick tools")
+w.new_drawing()
+check(w.name == "Melc mare" and not w.canvas.empty(), "cancelling the name keeps the drawing")
+w.set_name("Rex: the 1st?")
+check(not w.save_model() and not w.model_action.isEnabled(), "nothing to save before there are folds")
+w.compute()
+wait(w)
+app.processEvents()
+library_folder = tmp / "Origami"
+library_folder.mkdir()
+w.keep.settings["library"] = str(library_folder)
+w.go(2)
+w.steps.setCurrentRow(w.steps.count() - 1)
+check(w.next.text() == "Save model…", "the last step offers to save the model")
+answer[0] = QMessageBox.Close
+w._next()
+folder = library_folder / "Rex the 1st"
+made = sorted(p.name for p in folder.iterdir())
+check(made == sorted(["Rex the 1st.foldwright", "Rex the 1st.fold", "Rex the 1st template.pdf", "Rex the 1st tutorial.pdf"]), f"writes the four files {made}")
+check(not w.unsaved() and w.path == str(folder / "Rex the 1st.foldwright") and w.keep.settings["library"] == str(library_folder),
+      "remembers where it went")
+asked.clear()
+check(w.save_model() and any("Replace" in q for q in asked), "asks before replacing")
+w.paper.setCurrentText("Square, 30 cm")
+w.finest.setCurrentIndex(3)
+text = w.drawing_text()
+w.paper.setCurrentText("Square, 15 cm")
+w.finest.setCurrentIndex(1)
+w.read_text(text)
+check(w.paper.currentText() == "Square, 30 cm" and w.finest.currentIndex() == 3, "a saved model brings back its sheet and grid")
+w.paper.setCurrentText("Square, 20 cm")
+w.finest.setCurrentIndex(0)
+w.keep.settings["library"] = str(tmp)
+check(w._place() == library_folder, "a saved model goes back to its own place")
+w.path = None
+w.keep.settings.pop("library")
+check(w._place() == library_folder, "with nothing remembered, models saved before show the place")
+w.path = str(folder / "Rex the 1st.foldwright")
+w.save_state()
+w.close()
+w = window("model")
+w.restore()
+check(w.name == "Rex the 1st" and w.planned == w._content(), "the name comes back")
+w.stout.setValue(90)
+asked.clear()
+QMessageBox.question = staticmethod(lambda *a: (asked.append(a[2]), QMessageBox.No)[1])
+check(not w.save_model() and "changed the drawing" in asked[0], "warns when the folds are for an older drawing")
+w.stout.setValue(45)
+old = json.loads(w.drawing_text())
+del old["name"]
+(tmp / "Caine.foldwright").write_text(json.dumps(old), "utf-8")
+answer[0] = QMessageBox.Discard
+check(w.open_path(str(tmp / "Caine.foldwright")) and w.name == "Caine", "an older file is named after itself")
+check([library.file_name(n) for n in ("CON", "a/b\\c", "  ..  ", "Șarpe. ")] == ["CON_", "abc", "", "Șarpe"], "names become safe file names")
 w.close()
 
 print("failures:", check.bad)

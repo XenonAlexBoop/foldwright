@@ -606,8 +606,8 @@ def _pdf(path, size_mm=None):
     return w
 
 
-def save_tutorial(path, plan):
-    """Three steps to an A4 page."""
+def save_tutorial(path, plan, name=""):
+    """Three steps to an A4 page, headed with the model's name."""
     w = _pdf(path)
     p = QPainter()
     if not p.begin(w):
@@ -624,7 +624,7 @@ def save_tutorial(path, plan):
                     w.newPage()
                 p.setPen(INK)
                 font(p, 5.2 * mm, True)
-                p.drawText(QRectF(15 * mm, 10 * mm, 150 * mm, 9 * mm), Qt.AlignLeft | Qt.AlignVCenter, plan.title)
+                p.drawText(QRectF(15 * mm, 10 * mm, 150 * mm, 9 * mm), Qt.AlignLeft | Qt.AlignVCenter, name or plan.title)
                 font(p, 3.2 * mm)
                 p.drawText(QRectF(150 * mm, 10 * mm, 45 * mm, 9 * mm), Qt.AlignRight | Qt.AlignVCenter,
                            f"Page {k // 3 + 1} of {-(-len(plan.steps) // 3)}")

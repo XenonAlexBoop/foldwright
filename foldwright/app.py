@@ -7,15 +7,17 @@ import json
 import math
 import os
 import sys
+from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QSize, QStandardPaths, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPixmap, QShortcut
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QFileDialog,
-                               QGridLayout, QHBoxLayout, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
-                               QProgressBar, QScrollArea, QSlider, QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
+                               QDoubleSpinBox, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QLineEdit, QListWidget,
+                               QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressBar, QScrollArea, QSlider,
+                               QStackedWidget, QVBoxLayout, QWidget)
 
-from . import draw, engine, roles, store, theme, update
+from . import draw, engine, library, roles, store, theme, update
 from .canvas import Canvas
 from .figure import FIGURES, SHAPES, Figure
 from .planner import (GRIDS, SMALLEST, find_plans, fitting_grid, grow_tree, ladder, read_drawing, suggested,   # noqa: F401
@@ -39,6 +41,67 @@ FILES = "Foldwright drawing (*.foldwright *.json)"
 SITE = "https://github.com/XenonAlexBoop/foldwright"
 
 
+class SaveModel(QDialog):
+    """Name the finished model and say where its folder goes."""
+
+    def __init__(self, parent, name, place, plan):
+        super().__init__(parent)
+        self.setWindowTitle("Save model")
+        self.setMinimumWidth(520)
+        self.plan, self.place = plan, Path(place)
+        col = QVBoxLayout(self)
+        col.setContentsMargins(20, 18, 20, 16)
+        col.setSpacing(8)
+        col.addWidget(label("Name of your model", "h2"))
+        self.name = QLineEdit(name)
+        self.name.setMaxLength(60)
+        self.name.setPlaceholderText("For example: Shark")
+        self.name.setAccessibleName("Name of your model")
+        self.name.textChanged.connect(self._show)
+        col.addWidget(self.name)
+        col.addSpacing(6)
+        col.addWidget(label("Save in", "h2"))
+        row = QHBoxLayout()
+        self.where = label("")
+        row.addWidget(self.where, 1)
+        row.addWidget(button("Change…", self._change))
+        col.addLayout(row)
+        col.addSpacing(6)
+        self.what = label("", "soft")
+        col.addWidget(self.what)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        restyle(self.buttons.button(QDialogButtonBox.Save), "go")
+        col.addWidget(self.buttons)
+        self._show()
+
+    def _change(self):
+        start = self.place
+        while not start.is_dir() and start != start.parent:
+            start = start.parent
+        chosen = QFileDialog.getExistingDirectory(self, "Where to keep your models", str(start))
+        if chosen:
+            self.place = Path(chosen)
+            self._show()
+
+    def model_name(self):
+        return library.file_name(self.name.text())
+
+    def folder(self):
+        return library.target(self.place, self.model_name())
+
+    def _show(self, *_):
+        name = self.model_name()
+        self.where.setText(str(self.place))
+        self.buttons.button(QDialogButtonBox.Save).setEnabled(bool(name))
+        if name:
+            made = library.files(self.folder(), name, self.plan)
+            self.what.setText(f"Creates the folder <b>{self.folder().name}</b> with:<br>" + "<br>".join(p.name for p in made.values()))
+        else:
+            self.what.setText("Give your model a name.")
+
+
 class Window(QMainWindow):
     def __init__(self, keep=None):
         """keep: the Store that remembers the work between runs.  Without one (the tests) nothing is read or written."""
@@ -50,6 +113,7 @@ class Window(QMainWindow):
         self.plans, self.plan, self.worker, self.index, self.fresh = [], None, None, 0, True
         self.searching, self.retired, self.tree, self.improver, self.job = False, [], None, None, None
         self.path, self.saved = None, None              # the file of this drawing, and what was last written to it
+        self.name, self.planned = "", None              # what the model is called; the drawing the options are for
         self.plans_key, self.progress, self.plans_unsaved = None, {}, False
         self.theme_mode = self._setting("theme", "auto")
         self.tools = []                                 # buttons with icons, redrawn when the look changes
@@ -128,6 +192,7 @@ class Window(QMainWindow):
         self._action("Save", self.save_drawing, ["Ctrl+S"], m)
         self._action("Save as…", lambda: self.save_drawing(new=True), ["Ctrl+Shift+S"], m)
         m.addSeparator()
+        self.model_action = self._action("Save model…", self.save_model, ["Ctrl+M"], m)
         self.export_action = self._action("Save the tutorial as PDF…", lambda: self.export("tutorial"), ["Ctrl+E"], m)
         m.addSeparator()
         self.undo_action = self._action("Undo", self.canvas.undo, ["Ctrl+Z"], m)
@@ -162,7 +227,7 @@ class Window(QMainWindow):
     def show_shortcuts(self):
         rows = [("New, open, save", "Ctrl+N, Ctrl+O, Ctrl+S"), ("Undo, redo", "Ctrl+Z, Ctrl+Y"), ("Find ways to fold", "Ctrl+Enter"),
                 ("Pencil, move, eraser, label, symmetry", "P, M, E, L, S"), ("Next and previous step", "→ and ←"), ("Play a step again", "Space"),
-                ("First and last step", "Home and End"), ("Save the tutorial", "Ctrl+E"), ("Zoom a diagram", "Mouse wheel; double-click to reset")]
+                ("First and last step", "Home and End"), ("Save model (all its files)", "Ctrl+M"), ("Save the tutorial", "Ctrl+E"), ("Zoom a diagram", "Mouse wheel; double-click to reset")]
         QMessageBox.information(self, "Keyboard shortcuts", "<table cellpadding='4'>" + "".join(f"<tr><td>{a}</td><td><b>{b}</b></td></tr>" for a, b in rows) + "</table>")
 
     def show_about(self):
@@ -253,7 +318,7 @@ class Window(QMainWindow):
             self.plans_unsaved = not self.keep.save_plans(self.plans_key, self.plans)
         chosen = self.plans.index(self.plan) if self.plan in self.plans else 0
         self.keep.save_session(dict(drawing=self.drawing_text(), path=self.path, saved=self.saved, plans_key=self.plans_key,
-                                    chosen=chosen, progress={str(k): v for k, v in self.progress.items()}))
+                                    planned=self.planned, chosen=chosen, progress={str(k): v for k, v in self.progress.items()}))
 
     def restore(self):
         """Bring back the last session: the drawing, its options and the step that was reached."""
@@ -268,6 +333,9 @@ class Window(QMainWindow):
         self.canvas.forget()
         self.path = s.get("path") if isinstance(s.get("path"), str) else None
         self.saved = s.get("saved")
+        self.planned = s.get("planned")
+        if not self.name and self.path:
+            self.set_name(Path(self.path).stem)
         plans = self.keep.load_plans(s.get("plans_key"))
         if plans:
             self.plans_key = s.get("plans_key")
@@ -416,14 +484,14 @@ class Window(QMainWindow):
         c = self.canvas
         self.resume.setVisible(not c.empty())
         if not c.empty():
-            name = Path(self.path).stem if self.path else "Your drawing"
+            name = self.name or (Path(self.path).stem if self.path else "Your drawing")
             if self.plan is not None and self.plans:
                 at = self.progress.get(self.plans.index(self.plan) if self.plan in self.plans else 0, [0, 0])[0]
                 where = f"Step {at + 1} of {len(self.plan.steps)}" if at else "Ready to fold"
-                self.resume_text.setText(f"<b>{name}</b><br>{where}")
+                self.resume_text.setText(f"<b>{escape(name)}</b><br>{where}")
                 self.resume_btn.setText("Continue folding" if at else "See the ways to fold it")
             else:
-                self.resume_text.setText(f"<b>{name}</b><br>{'Stick figure' if c.mode == 'stick' else 'Shape'}")
+                self.resume_text.setText(f"<b>{escape(name)}</b><br>{'Stick figure' if c.mode == 'stick' else 'Shape'}")
                 self.resume_btn.setText("Continue drawing")
             if c.mode == "stick":
                 self.resume_pic.setPixmap(figure_picture(c.figure, 84))
@@ -451,6 +519,7 @@ class Window(QMainWindow):
         self.go(0)
         self.set_mode("stick")
         self.path = None
+        self.set_name(name)
         self.examples.setCurrentText(name)
         self._example(0)
 
@@ -506,6 +575,15 @@ class Window(QMainWindow):
         s = QVBoxLayout(side)
         s.setContentsMargins(0, 0, 4, 0)
         s.setSpacing(10)
+
+        box, d = card("NAME OF YOUR MODEL")
+        self.name_edit = QLineEdit()
+        self.name_edit.setMaxLength(60)
+        self.name_edit.setPlaceholderText("For example: Shark")
+        self.name_edit.setAccessibleName("Name of your model")
+        self.name_edit.textEdited.connect(self._renamed)
+        d.addWidget(self.name_edit)
+        s.addWidget(box)
 
         box, d = card("YOUR FIGURE")
         self.examples = QComboBox()
@@ -648,6 +726,15 @@ class Window(QMainWindow):
         self.set_mode("stick")
         return page
 
+    def _renamed(self, text):
+        self.name = text.strip()
+        self._touch()
+
+    def set_name(self, name):
+        self.name = str(name).strip()[:60]
+        self.name_edit.setText(self.name)
+        self._retitle()
+
     def _kind_chosen(self, k):
         self.canvas.snapshot()
         self.canvas.figure.kind = list(roles.KINDS)[k]
@@ -768,6 +855,8 @@ class Window(QMainWindow):
         if not self._let_go():
             return
         self.path = None
+        if not self.name or self.name in SUBJECTS or self.name in SHAPES:     # keep a name the person chose
+            self.set_name(t)
         self.canvas.snapshot()
         if self.canvas.mode == "stick":
             self.canvas.figure = copy.deepcopy(SUBJECTS[t])
@@ -888,6 +977,7 @@ class Window(QMainWindow):
         self.tabs.button(1).setEnabled(bool(self.plans))
         self.tabs.button(2).setEnabled(self.plan is not None)
         self.export_action.setEnabled(self.plan is not None)
+        self.model_action.setEnabled(self.plan is not None)
         self.easier_btn.setEnabled(not working and any(p.model for p in self.plans))
 
     def paper_size(self):
@@ -906,7 +996,7 @@ class Window(QMainWindow):
             return
         job = self._job()
         self.plans_key = store.key_of(self.drawing_text(), job["paper"], job["finest"], job["one_colour"])
-        self.fresh, self.job = True, job
+        self.fresh, self.job, self.planned = True, job, self._content()
         self._stop_easier()
         if self.worker is not None:                     # only animations of earlier options are left to make
             old = self.worker
@@ -1131,7 +1221,8 @@ class Window(QMainWindow):
         self.steps.setTextElideMode(Qt.ElideRight)
         self.steps.currentRowChanged.connect(self.show_step)
         left.addWidget(self.steps, 1)
-        save = button("Save or print…")
+        left.addWidget(button("Save model…", self.save_model, tip="All its files in one folder  (Ctrl+M)"))
+        save = button("Single files…")
         menu = QMenu(save)
         menu.addAction("Tutorial (PDF)", lambda: self.export("tutorial"))
         self.save_template = menu.addAction("Full-size template to fold on (PDF)", lambda: self.export("template"))
@@ -1203,7 +1294,7 @@ class Window(QMainWindow):
         self._step_text(s)
         self.text_scroll.verticalScrollBar().setValue(0)
         self.back.setEnabled(k > 0)
-        self.next.setText("Next step" if k < n - 1 else "Finished!")
+        self.next.setText("Next step" if k < n - 1 else "Save model…")
         self.replay.setEnabled(draw.length(self.plan, s) > 0)
         self.stage.show_step(self.plan, s, self.pages.currentIndex() == 2)
 
@@ -1211,7 +1302,7 @@ class Window(QMainWindow):
         if self.index < self.steps.count() - 1:
             self.move(1)
         else:
-            self.go(HOME)
+            self.save_model()
 
     def _arrange(self, wide):
         """Fold page: text beside the picture, or under it, whichever leaves the bigger picture."""
@@ -1273,8 +1364,9 @@ class Window(QMainWindow):
         if self.plan is None:
             return
         ext = "fold" if what == "fold" else "pdf"
-        name = Path(self.path).stem if self.path else "origami"
-        path, _ = QFileDialog.getSaveFileName(self, "Save", str(self._folder() / f"{name} {what}.{ext}"), f"*.{ext}")
+        name = self._stem()
+        start = f"{name}.fold" if what == "fold" else f"{name} {what}.pdf"
+        path, _ = QFileDialog.getSaveFileName(self, "Save", str(self._folder() / start), f"*.{ext}")
         if not path:
             return
         if not path.lower().endswith("." + ext):
@@ -1282,7 +1374,7 @@ class Window(QMainWindow):
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             if what == "tutorial":
-                draw.save_tutorial(path, self.plan)
+                draw.save_tutorial(path, self.plan, self.name)
             elif what == "template":
                 draw.save_template(path, self.plan)
             else:
@@ -1301,6 +1393,74 @@ class Window(QMainWindow):
             if box.clickedButton() is show:
                 self.open_folder(Path(path).parent)
 
+    def _stem(self):
+        return library.file_name(self.name) or (Path(self.path).stem if self.path else "origami")
+
+    def _place(self):
+        """Where models are kept: where this one was saved, else where the last one went."""
+        if self.path:
+            folder = Path(self.path).parent
+            if folder.name.casefold() == Path(self.path).stem.casefold() and folder.is_dir():
+                return folder.parent
+        kept = self._setting("library", "")
+        if kept and Path(kept).is_dir():
+            return Path(kept)
+        for recent in (self.keep.recent() if self.keep else []):        # models saved by hand, a folder each
+            folder = Path(recent).parent
+            if folder.name.casefold() == Path(recent).stem.casefold() and folder.is_dir():
+                return folder.parent
+        return Path(self.path).parent if self.path else self._folder() / "Origami"
+
+    def save_model(self):
+        """One folder with everything about this model.  True if all of it was written."""
+        if self.plan is None:
+            return False
+        if self.planned and self.planned != self._content():
+            answer = QMessageBox.question(self, "The drawing changed", "You changed the drawing after these folds were worked out, so the "
+                                          "tutorial would not match it.\nSave anyway?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if answer != QMessageBox.Yes:
+                return False
+        name, place = self.name or (Path(self.path).stem if self.path else ""), self._place()
+        while True:
+            d = SaveModel(self, name, place, self.plan)
+            if d.exec() != QDialog.Accepted or not d.model_name():
+                return False
+            name, place, folder = d.model_name(), d.place, d.folder()
+            there = [p for p in library.files(folder, name, self.plan).values() if p.exists()]
+            if not there or QMessageBox.question(self, "Replace?", f"{folder.name} already has these files. Replace them?",
+                                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) == QMessageBox.Yes:
+                break
+        self.set_name(name)
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            failed, problem = library.save(folder, name, self.plan, self.drawing_text()), ""
+        except OSError as e:
+            failed, problem = None, str(e)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if failed is None:
+            QMessageBox.warning(self, "Not saved", problem)
+            return False
+        drawing = library.files(folder, name, self.plan)["drawing"]
+        if drawing not in failed:
+            self.path, self.saved = str(drawing), self._content()
+        if self.keep:
+            self.keep.settings["library"] = str(folder.parent)
+            if drawing not in failed:
+                self.keep.remember(drawing)
+        self._touch()
+        self._fill_home()
+        if failed:
+            QMessageBox.warning(self, "Not everything was saved",
+                                "These could not be written. Is one of them open in another program?\n" + "\n".join(p.name for p in failed))
+            return False
+        box = QMessageBox(QMessageBox.Information, "Saved", f"{name} is saved in\n{folder}", QMessageBox.Close, self)
+        show = box.addButton("Show the folder", QMessageBox.ActionRole)
+        box.exec()
+        if box.clickedButton() is show:
+            self.open_folder(folder)
+        return True
+
     def _folder(self):
         if self.path:
             return Path(self.path).parent
@@ -1308,9 +1468,11 @@ class Window(QMainWindow):
 
     def drawing_text(self):
         c = self.canvas
-        return json.dumps({"mode": c.mode, "figure": c.figure.to_json(), "outlines": c.outlines, "marks": c.marks, "lines": c.lines,
+        return json.dumps({"name": self.name, "mode": c.mode, "figure": c.figure.to_json(), "outlines": c.outlines, "marks": c.marks, "lines": c.lines,
                            "options": {"stout": self.stout.value(), "detail": self.detail.value(), "symmetric": self.symmetric.isChecked(),
-                                       "axis": self.axis.currentIndex(), "tips": self.wanted}})
+                                       "axis": self.axis.currentIndex(), "tips": self.wanted},
+                           "paper": {"name": self.paper.currentText(), "width": self.w_cm.value(), "height": self.h_cm.value(),
+                                     "grid": self.finest.currentIndex()}})
 
     def _content(self):
         """What would be lost: the drawing itself, not the tab it is seen in."""
@@ -1323,15 +1485,15 @@ class Window(QMainWindow):
     def _retitle(self):
         if not hasattr(self, "examples"):
             return
-        name = Path(self.path).stem if self.path else None
-        mark = " •" if name and self.unsaved() else ""
+        name = self.name or (Path(self.path).stem if self.path else None)
+        mark = " •" if self.path and self.unsaved() else ""
         self.setWindowTitle(f"{name}{mark} - Foldwright" if name else "Foldwright")
 
     def _let_go(self):
         """Before the drawing is replaced: offer to save it.  False: the person changed their mind."""
         if self.keep is None or not self.unsaved():
             return True
-        name = Path(self.path).name if self.path else "this drawing"
+        name = Path(self.path).name if self.path else self.name or "this drawing"
         box = QMessageBox(QMessageBox.Question, "Save first?", f"Save the changes to {name}?",
                           QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, self)
         box.setDefaultButton(QMessageBox.Save)
@@ -1359,11 +1521,26 @@ class Window(QMainWindow):
         self.symmetric.blockSignals(False)
         self.axis.setCurrentIndex(o["axis"] if o.get("axis") in (0, 1, 2) else 0)
         self.wanted = o["tips"] if isinstance(o.get("tips"), int) else None
+        self.set_name(d["name"] if isinstance(d.get("name"), str) else "")
         self.set_mode(mode)
+        paper = d.get("paper") if isinstance(d.get("paper"), dict) else {}    # the sheet and grid it was folded with
+        for box, v in ((self.w_cm, paper.get("width")), (self.h_cm, paper.get("height"))):
+            if isinstance(v, (int, float)):
+                box.setValue(v)
+        if paper.get("name") in PAPERS:
+            self.paper.setCurrentText(paper["name"])
+        if paper.get("grid") in range(self.finest.count()):
+            self.finest.setCurrentIndex(paper["grid"])
 
     def new_drawing(self, mode=None):
         if not self._let_go():
             return
+        name = ""
+        if self.keep:
+            name, ok = QInputDialog.getText(self, "New model", "What is your model called?")
+            if not ok:
+                return
+        self.set_name(name)
         c = self.canvas
         c.figure, c.outlines, c.marks, c.lines = Figure(), [], {}, {}
         c.forget()
@@ -1376,12 +1553,14 @@ class Window(QMainWindow):
         """True if the drawing is now in a file."""
         path = None if new else self.path
         if not path:
-            start = self.path or str(self._folder() / "figure.foldwright")
+            start = self.path or str(self._folder() / f"{library.file_name(self.name) or 'figure'}.foldwright")
             path, _ = QFileDialog.getSaveFileName(self, "Save drawing", start, FILES)
             if not path:
                 return False
             if not path.lower().endswith((".foldwright", ".json")):
                 path += ".foldwright"
+        if not self.name or self.name in SUBJECTS or self.name in SHAPES:     # no name of its own yet: the file's
+            self.set_name(Path(path).stem)
         try:
             store.write_safely(path, self.drawing_text())
         except OSError as e:
@@ -1410,6 +1589,8 @@ class Window(QMainWindow):
             QMessageBox.warning(self, "Can't open this file", "This isn't a drawing saved from Foldwright, or it is damaged.")
             return False
         self.canvas.forget()
+        if not self.name:                               # saved before models had names
+            self.set_name(Path(path).stem)
         self.path, self.saved = str(Path(path)), self._content()
         if self.keep:
             self.keep.remember(path)

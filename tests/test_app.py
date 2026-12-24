@@ -16,7 +16,7 @@ from foldwright import library, store  # noqa: E402
 from foldwright.app import HOME, Window, make_app  # noqa: E402
 
 app = make_app()
-tmp = Path(tempfile.mkdtemp())
+tmp = Path(tempfile.mkdtemp()).resolve()         # Windows spells the temporary folder two ways
 asked = []                                              # every question the app puts, and the answer to give
 answer = [QMessageBox.Discard]
 QMessageBox.exec = lambda box: (asked.append(box.text()), answer[0])[1]

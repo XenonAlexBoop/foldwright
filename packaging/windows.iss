@@ -31,6 +31,7 @@ SolidCompression=yes
 WizardStyle=modern
 CloseApplications=no
 RestartApplications=no
+ChangesAssociations=yes
 
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"
@@ -48,6 +49,13 @@ Source: "..\dist\Foldwright\Foldwright.exe"; DestDir: "{app}"; Flags: ignorevers
 [Icons]
 Name: "{autoprograms}\Foldwright"; Filename: "{app}\Foldwright.exe"
 Name: "{autodesktop}\Foldwright"; Filename: "{app}\Foldwright.exe"; Tasks: desktopicon
+
+[Registry]
+; Double-clicking a saved drawing opens it (for this user only).
+Root: HKA; Subkey: "Software\Classes\.foldwright"; ValueType: string; ValueData: "Foldwright.Drawing"; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\Foldwright.Drawing"; ValueType: string; ValueData: "Foldwright drawing"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Foldwright.Drawing\DefaultIcon"; ValueType: string; ValueData: "{app}\Foldwright.exe,0"
+Root: HKA; Subkey: "Software\Classes\Foldwright.Drawing\shell\open\command"; ValueType: string; ValueData: """{app}\Foldwright.exe"" ""%1"""
 
 [Run]
 Filename: "{app}\Foldwright.exe"; Description: "Start Foldwright"; Flags: nowait postinstall skipifsilent

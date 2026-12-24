@@ -40,6 +40,9 @@ jobs:
       - name: Check that it recognises limbs
         if: runner.os == 'Windows'
         run: python tests/test_subjects.py
+      - name: Check undo, saving and remembering
+        if: runner.os == 'Windows'
+        run: python tests/test_app.py
 
       - name: Build the program and its installer (Windows)
         if: runner.os == 'Windows'

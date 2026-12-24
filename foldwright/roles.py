@@ -208,12 +208,14 @@ def guess(t, kind="auto", said=None):
         return {}
     at = np.r_[0, np.cumsum([long(k) for k in ks])]
     axis = at[-1]
-    hub = {n: at[i] / axis for i, n in enumerate(spine)}
+    # Shorter than this is a small part.  A few very long limbs, like a cricket's jumping legs, make the whole
+    # figure wide without making its other legs any less of a leg, so the body's length counts too.
+    short = .13 * min(size, 2 * axis)
     P.sort(key=lambda q: (q["place"], -q["on"]))
     for q in P:                                         # what grows forwards from the very front, or carries pincers there
         q["front"] = not q["up"] and (q["place"] < .02 and q["on"] > .3 or q["place"] < .45 and q["on"] > .3 and q["forks"]
                                           or q["place"] < .25 and q["on"] > .3 and q["long"] < min(.25 * size, .75 * most))
-        q["big"] = q["long"] >= .13 * size and not q["up"]
+        q["big"] = q["long"] >= short and not q["up"]
     big = [q for q in P if q["big"] and not q["front"]]
     straight = lambda q: q["turn"] < 15 and not q["forks"]
     legless = len(t.adj[spine[-1]]) > 1                 # the axis ends where two limbs start: a person
@@ -262,26 +264,33 @@ def guess(t, kind="auto", said=None):
     def put(n, a, role):
         roles[t.limb_between(n, a)] = role
         below(n, a, role)
+    # Six legs and two feelers: the pair that sits alone in front of the other three is the feelers, however
+    # long the legs behind it are drawn.  Not for wings, nor pincers.
+    insect6 = (kind == "insect" and not side and len(P) == 4 and not any(q["forks"] or q["up"] for q in P)
+               and P[0]["place"] < .3 and P[1]["place"] > P[0]["place"] + .02 and P[0]["on"] > -.3
+               and not any(straight(q) and q["long"] > .5 * axis for q in P[1:]))
     flying = kind == "insect" and len(big) == 2 and all(straight(q) for q in big)
     bent = sum(q["turn"] > 25 for q in big)
     for q in P:
         crest = "horn" if q["forks"] or q["turn"] > 25 or kind == "insect" else "ear"
         if q["place"] < .02 and len(t.adj[spine[0]]) > 1 and kind == "animal" and q["long"] >= max((x["long"] for x in P if x["n"] == q["n"]), default=0.0) - 1e-6 and q["long"] < .3 * axis:
             role = "head"                               # jaws
+        elif insect6:
+            role = "horn" if q is P[0] else "leg"
         elif q["up"]:
             role = crest if q["place"] < .5 else "fin"
         elif kind == "fish":
             role = "fin"
         elif q["front"]:
             role = "arm" if q["forks"] or kind == "person" else crest if not (kind == "animal" and q["long"] >= .6 * most) else "arm"
-        elif q["long"] < .13 * size:
+        elif q["long"] < short:
             role = "horn" if kind == "insect" else "ear" if q["place"] < .15 else "arm" if big and q["place"] < big[-1]["place"] else "horn"
         elif kind == "person":
             role = "leg" if q is big[-1] and q["place"] > .5 else "arm"
         elif kind == "bird":
             role = "wing" if q is top[0] else "leg"
         elif kind == "insect":
-            role = "claw" if q["turn"] > 170 else "wing" if flying or straight(q) and q["on"] < -.5 and bent >= 2 and len(big) > 3 else "leg"
+            role = "claw" if q["turn"] > 170 and q["on"] > -.2 else "wing" if flying or straight(q) and q["on"] < -.5 and bent >= 2 and len(big) > 3 else "leg"
         else:
             role = "wing" if winged and q is top[0] else "leg"
             if role == "leg" and len(big) > 1 and q is next(x for x in big if not (winged and x is top[0])) and q["long"] < .62 * most:
@@ -484,15 +493,18 @@ class Thickness:
         _measure(t)
         t.round = {n for n in t.leaves if n in self.figure.nodes and self.figure.nodes[n][2] > 0}
         t.rounds = {t.adj[n][0][1] for n in t.round}
-        t.kind = self.figure.kind
+        t.kind = getattr(t, "inherit", (self.figure.kind,))[0]
         said, factor = dict(t.said), dict(t.factor)
+        kind, before = getattr(t, "inherit", (self.figure.kind, {}))
         for k in range(len(t.limbs)):                   # twins follow each other
             j = _twin(t, k)
             if j != k and j in t.said and k not in said:
                 said[k] = t.said[j]
             if j != k and j in t.factor and k not in factor:
                 factor[k] = t.factor[j]
-        t.roles = {**guess(t, self.figure.kind, said), **said}
+        # A figure with small tips left out is still the same animal: each limb keeps the name it had.
+        kept = {k: before[n] for k, e in enumerate(t.limbs) for n in (frozenset((e.u, e.v)), *(x for x in (e.u, e.v) if len(t.adj[x]) == 1)) if n in before}
+        t.roles = {**guess(t, kind, said), **kept, **said}
         t.sure, t.factor = set(said), factor
         wide = _broad(t)
         B = (0.05 + 0.2 * self.stout) * float(t.D.max()) * BUILD.get(t.kind, 1.0)

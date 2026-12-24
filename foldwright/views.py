@@ -1,0 +1,308 @@
+"""The animated picture, the option cards, the start page's gallery and the background work."""
+from __future__ import annotations
+
+import time
+import traceback
+
+import numpy as np
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QIcon, QPainter, QPainterPath, QPixmap
+from PySide6.QtWidgets import QListWidget, QListWidgetItem, QPushButton, QSizePolicy, QWidget
+
+from . import draw, engine, store, theme
+from .draw import SOFT, pen
+from .planner import easier_plan, find_plans
+
+class Viewer(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setMinimumSize(420, 380)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.plan = self.step = None
+        self.t, self.spin, self.grab, self.zoom, self.shift = 1.0, None, None, 1.0, QPointF(0, 0)
+        self.speed = 1.0
+        self.timer = QTimer(self)
+        self.timer.setInterval(33)
+        self.timer.timeout.connect(self._tick)
+
+    def show_step(self, plan, step, animate=True):
+        kind = lambda q: draw.spin_of(plan, q) if q is not None and plan.model else None
+        if kind(step) != kind(self.step) or plan is not self.plan:
+            self.spin = None                            # each kind of picture has its own best angle
+        if step is not self.step:
+            self.zoom, self.shift = 1.0, QPointF(0, 0)
+        self.plan, self.step = plan, step
+        self.timer.stop()
+        self.t, self.last = 1.0, draw.length(plan, step) if step is not None else 0
+        if animate and self.last and not self.waiting():
+            self.t, self.clock = 0.0, time.monotonic()
+            self.timer.start()
+        self.setCursor(Qt.OpenHandCursor if step is not None and step.kind in ("collapse", "finish") else Qt.ArrowCursor)
+        self.update()
+
+    def waiting(self):
+        """Is this animation still being worked out?"""
+        return self.step is not None and self.step.kind == "collapse" and not self.plan.moving
+
+    def wheelEvent(self, e):
+        """Zoom towards the pointer."""
+        if self.step is None:
+            return
+        old = self.zoom
+        self.zoom = min(8.0, max(1.0, old * 1.0015 ** e.angleDelta().y()))
+        at = e.position() - QPointF(self.width() / 2, self.height() / 2)
+        self._shift(at - (at - self.shift) * (self.zoom / old))
+        e.accept()
+
+    def _shift(self, to):
+        """Move the zoomed picture, but never out of sight."""
+        w, h = self.width() / 2 * (self.zoom - 1), self.height() / 2 * (self.zoom - 1)
+        self.shift = QPointF(min(w, max(-w, to.x())), min(h, max(-h, to.y())))
+        self.update()
+
+    def reset(self):
+        self.spin, self.zoom, self.shift = None, 1.0, QPointF(0, 0)
+        self.update()
+
+    def mouseDoubleClickEvent(self, _):
+        self.reset()
+
+    def replay(self):
+        if self.step is not None:
+            self.show_step(self.plan, self.step)
+
+    def _tick(self):
+        now = time.monotonic()
+        self.t += self.speed * min(.2, now - self.clock) / self.last      # the same speed on slow computers
+        self.clock = now
+        if self.t >= 1:
+            self.t = 1.0
+            self.timer.stop()
+        self.update()
+
+    def hideEvent(self, _):
+        self.timer.stop()
+
+    def mousePressEvent(self, e):
+        self.grab = e.position()
+
+    def mouseReleaseEvent(self, _):
+        self.grab = None
+        self.update()
+
+    def mouseMoveEvent(self, e):
+        if self.grab is not None:
+            d = e.position() - self.grab
+            self.grab = e.position()
+            if self.step is not None and self.step.kind not in ("collapse", "finish"):
+                self._shift(self.shift + d)
+                return
+            pose = self.step is not None and self.step.kind == "finish"
+            a, b = self.spin or (draw.spin_of(self.plan, self.step) if self.step is not None else (-0.5, 0.95))
+            self.spin = ([a - d.x() * .01, min(1.5, max(-1.5, b + d.y() * .01))] if pose else
+                         [a + d.x() * .01, min(1.55, max(-.2, b - d.y() * .01))])
+            self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(pen(theme.q("border"), 1))
+        p.setBrush(theme.q("stage"))                    # diagrams are ink on paper, in the dark look too
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 12, 12)
+        if self.waiting():
+            p.setPen(SOFT)
+            draw.font(p, 15)
+            p.drawText(QRectF(self.rect()), Qt.AlignCenter, "Folding a sheet in simulation…\nThe animation appears here as soon as it is ready.")
+        elif self.step is not None:
+            draw.FAST = self.timer.isActive() or self.grab is not None
+            edge = QPainterPath()
+            edge.addRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 9, 9)
+            p.setClipPath(edge)
+            mid = QPointF(self.width() / 2, self.height() / 2)
+            p.translate(mid + self.shift)
+            p.scale(self.zoom, self.zoom)
+            p.translate(-mid)
+            draw.step(p, QRectF(self.rect()).adjusted(8, 8, -8, -8), self.plan, self.step, 1.0, self.t, self.spin)
+            draw.FAST = False
+
+
+class Card(QPushButton):
+    """One option."""
+
+    def __init__(self, plan):
+        super().__init__()
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMinimumHeight(148)
+        self.setAccessibleName(plan.title + ". " + ", ".join(plan.stats))
+        self.setStyleSheet("background: transparent; border: none;")
+        self.plan = plan
+        self.pic = None
+
+    def sizeHint(self):
+        return QSize(390, 148)
+
+    def _picture(self):
+        k = self.devicePixelRatioF()
+        pic = QPixmap(int(112 * k), int(112 * k))
+        pic.setDevicePixelRatio(k)
+        pic.fill(Qt.transparent)
+        q = QPainter(pic)
+        q.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(0, 0, 112, 112)
+        if self.plan.model:
+            draw.finished(q, r, self.plan, u=.8, thumb=True, slim=self.plan.pose)
+        else:
+            draw.layers(q, r, self.plan, self.plan.steps[-1].data, .8, True)
+        q.end()
+        return pic
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        on = self.isChecked()
+        edge = draw.COLOUR if on else theme.q("strong" if self.hasFocus() or self.underMouse() else "border")
+        p.setPen(pen(edge, 2.5 if on else 1.2))
+        p.setBrush(theme.q("surface"))
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(2, 2, -2, -2), 12, 12)
+        if self.pic is None:
+            self.pic = self._picture()
+        p.setPen(Qt.NoPen)
+        p.setBrush(theme.q("stage"))
+        p.drawRoundedRect(QRectF(10, 10, 116, self.height() - 20), 8, 8)
+        p.drawPixmap(QPointF(12, (self.height() - 112) / 2), self.pic)
+        x, w = 138, self.width() - 150
+        p.setPen(theme.q("text"))
+        draw.font(p, 16, True)
+        p.drawText(QRectF(x, 12, w, 22), Qt.AlignLeft | Qt.AlignVCenter, self.plan.title)
+        draw.font(p, 12.5)
+        p.setPen(theme.q("muted"))
+        p.drawText(QRectF(x, 37, w, 36), Qt.TextWordWrap, self.plan.why)
+        *facts, hard = self.plan.stats
+        fidelity = next((s for s in facts if "as drawn" in s or "match" in s), "")
+        draw.font(p, 11.5)
+        p.drawText(QRectF(x, 77, w, 32), Qt.TextWordWrap | Qt.AlignBottom, fidelity)
+        cx = x
+        draw.font(p, 11.5, True)
+        for text in (hard, *(s for s in facts if s != fidelity)):
+            tw = p.fontMetrics().horizontalAdvance(text) + 14
+            if cx + tw > x + w:
+                break
+            colour = theme.q({"Easy": "good", "Medium": "mid", "Hard": "hard"}.get(text, "text"))
+            fill = theme.q({"Easy": "good", "Medium": "mid", "Hard": "hard"}.get(text, "chip"), 40 if text in ("Easy", "Medium", "Hard") else None)
+            p.setPen(Qt.NoPen)
+            p.setBrush(fill)
+            p.drawRoundedRect(QRectF(cx, 117, tw, 20), 10, 10)
+            p.setPen(colour)
+            p.drawText(QRectF(cx, 117, tw, 20), Qt.AlignCenter, text)
+            cx += tw + 5
+
+
+def figure_picture(figure, size=104, scale=3):
+    """A small picture of a stick figure: fat gold limbs with the drawing on top."""
+    pm = QPixmap(size * scale, size * scale)
+    pm.setDevicePixelRatio(scale)
+    pm.fill(Qt.transparent)
+    if not figure.nodes:
+        return pm
+    P = np.array([v[:2] for v in figure.nodes.values()], float)
+    R = np.array([v[2] for v in figure.nodes.values()], float)
+    lo, hi = (P - R[:, None]).min(0), (P + R[:, None]).max(0)
+    k = (size - 16) / max((hi - lo).max(), 1)
+    at = lambda q: QPointF(*((np.asarray(q, float) - (lo + hi) / 2) * k + size / 2))
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    for width, colour in ((9, draw.PAPER["front"]), (2.2, theme.q("line"))):
+        p.setPen(pen(colour, width))
+        p.setBrush(Qt.NoBrush)
+        for a, b in figure.edges:
+            p.drawLine(at(figure.nodes[a][:2]), at(figure.nodes[b][:2]))
+        for x, y, r in figure.nodes.values():
+            if r:
+                p.setBrush(colour if width > 4 else theme.q("surface"))
+                p.drawEllipse(at((x, y)), r * k, r * k)
+                p.setBrush(Qt.NoBrush)
+    p.end()
+    return pm
+
+
+class Gallery(QListWidget):
+    """Every starting drawing, as pictures."""
+    chosen = Signal(str)
+
+    def __init__(self, subjects):
+        super().__init__()
+        self.subjects = subjects
+        self.setObjectName("gallery")
+        self.setAccessibleName("Starting drawings")
+        self.setViewMode(QListWidget.IconMode)
+        self.setResizeMode(QListWidget.Adjust)
+        self.setMovement(QListWidget.Static)
+        self.setIconSize(QSize(104, 104))
+        self.setGridSize(QSize(128, 144))
+        self.setUniformItemSizes(True)
+        self.setCursor(Qt.PointingHandCursor)
+        for name in sorted(subjects):
+            item = QListWidgetItem(name)
+            item.setTextAlignment(Qt.AlignHCenter)
+            self.addItem(item)
+        self.itemClicked.connect(lambda i: self.chosen.emit(i.text()))
+        self.itemActivated.connect(lambda i: self.chosen.emit(i.text()))
+        self.redraw()
+
+    def redraw(self):
+        for i in range(self.count()):
+            item = self.item(i)
+            pm = figure_picture(self.subjects[item.text()])
+            icon = QIcon(pm)
+            icon.addPixmap(pm, QIcon.Selected)          # no tinting when picked
+            item.setIcon(icon)
+
+
+class Worker(QThread):
+    progress = Signal(float)
+    ready = Signal(object)
+    moved = Signal(object)
+    settled = Signal()
+    failed = Signal(str)
+
+    def __init__(self, job, parent=None, plans=None):
+        """plans: options that are known already and only need their animations."""
+        super().__init__(parent)
+        self.job, self.plans, self.halt = job, plans, False
+
+    def run(self):
+        try:
+            plans = self.plans or find_plans(self.job, self.progress.emit, self.ready.emit)
+            self.settled.emit()
+            for plan in plans:                          # the options can be looked at while their animations are made
+                if plan.model and not self.halt:
+                    plan.frames(lambda: self.halt)
+                    self.moved.emit(plan)
+        except engine.FigureError as e:
+            self.failed.emit(str(e))
+        except Exception:                               # keep the window alive and show something useful
+            store.log(traceback.format_exc())
+            traceback.print_exc()
+            self.failed.emit("Something went wrong while working this out. Try changing the drawing a little.")
+
+
+class Improver(QThread):
+    """Looks for an easier version of the same figure in the background."""
+    said = Signal(str)
+    ready = Signal(object)
+    nothing = Signal()
+
+    def __init__(self, job, beat=None, parent=None):
+        super().__init__(parent)
+        self.job, self.beat, self.halt = job, beat, False
+
+    def run(self):
+        try:
+            plan = easier_plan(self.job, self.said.emit, lambda: self.halt, beat=self.beat)
+        except Exception:
+            store.log(traceback.format_exc())
+            plan = None
+        if self.halt:
+            return
+        self.ready.emit(plan) if plan is not None else self.nothing.emit()

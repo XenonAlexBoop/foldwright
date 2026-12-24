@@ -6,7 +6,7 @@ Sketch a stick figure or a shape. Foldwright finds how to fold it from a single 
 
 ![A mantis goes from a sketch to creases, folds up from a flat sheet and stands on its legs](docs/img/mantis.gif)
 
-*This mantis started as a stick figure with twelve limb ends. The app found the 99 creases and folded the sheet in simulation, without paper ever passing through paper. It is in the app: pick **Mantis** from the examples.*
+*This mantis started as a stick figure with twelve limb ends. The app found the 99 creases and folded the sheet in simulation, without paper ever passing through paper. It is in the app: pick **Mantis** on the start page.*
 
 ![Twelve stick figures and the origami the app makes from them](docs/img/gallery.png)
 
@@ -54,6 +54,8 @@ With [Python 3.10 or newer](https://www.python.org/downloads/), [download the so
 
 ## Use it
 
+![The start page: new drawing, the drawing you left off, and 28 examples](docs/img/start.png)
+
 | Draw | Choose | Fold |
 |---|---|---|
 | ![Draw screen](docs/img/step-draw.png) | ![Choose screen](docs/img/step-choose.png) | ![Fold screen](docs/img/step-fold.png) |
@@ -65,11 +67,28 @@ With [Python 3.10 or newer](https://www.python.org/downloads/), [download the so
    The app marks the axis of symmetry and gives both limbs of a pair the same number. If it guessed wrong, pick the *Symmetry* tool and drag a line along the body: that becomes the axis. Or click a limb to pair it with another one, make a mirrored copy, or keep it on the axis. You can also choose the front and back colour of your paper.
    *Tidy up my drawing* straightens the body, makes both halves match and gives straight legs a knee.
 
-   Not sure how to begin? *Start from an example* has 28 drawings, from a cat to a scorpion. Change any of them as you like.
+   Not sure how to begin? The start page has 28 drawings, from a cat to a scorpion. Change any of them as you like.
 
-   Under *Complexity* you decide how hard it gets. The app starts from what your paper allows (16 × 16 squares on a 20 cm sheet) and you can pick a coarser or finer grid. A slider sets how many limb ends to fold; the ones left out turn pale in your drawing.
+   Under *How hard* you decide how difficult it gets. The app starts from what your paper allows (16 × 16 squares on a 20 cm sheet) and you can pick a coarser or finer grid. A slider sets how many limb ends to fold; the ones left out turn pale in your drawing.
 2. **Choose.** Compare the options: the axis of symmetry corner to corner or edge to edge, and a coarser grid with fewer folds when the figure fits on one. *Look for an easier version* compares dozens of slightly different versions in two or three minutes and keeps the one that folds best.
-3. **Fold.** Every folding step is animated. Fold the grid, add the diagonals, gather the limbs, then bend them into the pose one at a time. Insects and other figures seen from above end up standing on their legs. Scroll on a diagram to zoom in. *Save or print* gives you a PDF tutorial, a full-size template to fold directly on, and a FOLD file for https://origamisimulator.org
+3. **Fold.** Every folding step is animated, at the speed you choose. Fold the grid, add the diagonals, gather the limbs, then bend them into the pose one at a time. Insects and other figures seen from above end up standing on their legs. Scroll on a diagram to zoom in. *Save or print* gives you a PDF tutorial, a full-size template to fold directly on, and a FOLD file for https://origamisimulator.org
+
+### Your work is kept
+
+Close the app whenever you like. The next time, your drawing, the ways to fold it and the step you had reached are still there. Undo and redo cover every change to a drawing. Save drawings as `.foldwright` files (on Windows a double-click opens them). Nothing leaves your computer.
+
+| Keys | |
+|---|---|
+| Ctrl+N, Ctrl+O, Ctrl+S | new, open, save |
+| Ctrl+Z, Ctrl+Y | undo, redo |
+| Ctrl+Enter | find ways to fold it |
+| P, M, E, L, S | pencil, move, eraser, label, symmetry |
+| →, ←, Space | next step, previous step, play it again |
+| F1 | all shortcuts |
+
+There is a light and a dark look; it follows your computer unless you choose.
+
+![The drawing page in the dark look](docs/img/dark.png)
 
 New to origami? Start with the **Bird** example and its 8 × 8 grid.
 
@@ -95,4 +114,4 @@ For drawn shapes it first finds the centre lines of the shape and treats those a
 
 ## Files
 
-`foldwright/engine.py` reading the drawing · `grid.py` placement and creases · `layers.py` stacking check · `shapes.py` outlines · `symmetry.py` axis and pairs · `parts.py` separate outlines and thickness · `roles.py` what each limb is · `subjects.py` drawings to start from · `model.py` finished figure · `simulate.py` folding animation · `figure.py` drawing · `tutorial.py` steps · `draw.py` pictures and PDFs · `update.py` updates · `app.py` window · `tests/` checks
+`foldwright/engine.py` reading the drawing · `grid.py` placement and creases · `layers.py` stacking check · `shapes.py` outlines · `symmetry.py` axis and pairs · `parts.py` separate outlines and thickness · `roles.py` what each limb is · `subjects.py` drawings to start from · `model.py` finished figure · `simulate.py` folding animation · `figure.py` drawing · `tutorial.py` steps · `draw.py` pictures and PDFs · `update.py` updates · `planner.py` choosing how to fold · `app.py` window · `canvas.py` the drawing sheet · `views.py` pictures and cards · `theme.py` light and dark · `store.py` what is remembered · `tests/` checks

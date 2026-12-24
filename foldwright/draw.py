@@ -300,7 +300,7 @@ def _inside(a, b, G):
 def length(plan, s):
     """How long a step's animation lasts, in seconds; 0 if it is a still picture."""
     if s.kind == "collapse":
-        return 7.0
+        return 0.0 if plan.loose else 7.0
     if s.kind == "finish" and s.data.get("was"):
         return 1.8
     if s.kind == "sheet":
@@ -320,6 +320,17 @@ def limb_step(p, rect, plan, data, u=1.0):
         right = QRectF(rect.x() + w * .2, rect.y() + h * .7, w * .6, h * .3)
     sheet(p, left, plan, {"grid": plan.G, "numbers": True}, u, limbs=set(data["limbs"]), seen=set(data["seen"]))
     finished(p, right, plan, u=u, labels=False, mark=data["limbs"])
+
+
+def target(p, rect, plan, u=1.0):
+    """What to close and what it should become, for sheets the simulation cannot close."""
+    w, h = rect.width(), rect.height()
+    if w > 1.3 * h:
+        left, right = QRectF(rect.x(), rect.y(), w * .55, h), QRectF(rect.x() + w * .57, rect.y(), w * .43, h)
+    else:
+        left, right = QRectF(rect.x(), rect.y(), w, h * .68), QRectF(rect.x(), rect.y() + h * .68, w, h * .32)
+    sheet(p, left, plan, {"grid": plan.G, "numbers": True, "old": list(range(len(plan.creases)))}, u)
+    finished(p, right, plan, u=u, labels=False, done=0, slim=0.0)
 
 
 def square(p, rect, plan, u=1.0):
@@ -382,13 +393,14 @@ FAST = False                    # draw quickly while something moves
 LIGHT = np.array([-.42, .62, .66])
 
 
-def paper(p, rect, tris, face, u=1.0, margin=42.0, white=(), dim=(), lines=True, box=None, tally=None):
+def paper(p, rect, tris, face, u=1.0, margin=42.0, white=None, dim=(), lines=True, box=None, tally=None, layer=None):
     """Draw triangles as real paper with hidden surfaces removed.
 
     tris: (n, 3, 3) already turned towards the viewer, counter-clockwise on the front.
-    face: facet number of each triangle; lines appear where facets meet.  white: facets that show the
+    face: facet number of each triangle; lines appear where facets meet.  white: per triangle, whether it shows the
     other colour.  dim: triangles to fade.
-    box: the part of the plane to show, else all of it.  Returns the Frame, for labels.
+    box: the part of the plane to show, else all of it.  layer: for flat-folded paper, where each triangle lies
+    in the stack (see GridPattern.layer), which decides what shows where layers touch.  Returns the Frame, for labels.
     """
     T = np.asarray(tris, float)
     face = np.asarray(face)
@@ -410,8 +422,12 @@ def paper(p, rect, tris, face, u=1.0, margin=42.0, white=(), dim=(), lines=True,
     size = np.linalg.norm(n, axis=1)
     n = n / (size[:, None] + 1e-12)
     span = float((hi - lo).max())
-    lift = np.where(n[:, 2] > 0, span * .012, 0.0) + face % 97 * span * 3e-5      # touching layers: the outer colour wins
-    Z = np.full((H, W), -1e9, np.float32)
+    # Equal depths: always the same winner, so nothing flickers.  This must stay far below one layer of
+    # a thick stack (there can be hundreds), or it would decide what shows instead of the stack.
+    lift = face % 97 * span * 1e-10
+    if layer is not None:                               # touching layers: the one really on top
+        lift = lift + span * .012 * np.asarray(layer) * n[:, 2]
+    Z = np.full((H, W), -1e9)
     I = np.full((H, W), -1, np.int32)
     for k in np.flatnonzero(size > 1e-9):
         (x0, y0), (x1, y1), (x2, y2) = P[k]
@@ -442,7 +458,7 @@ def paper(p, rect, tris, face, u=1.0, margin=42.0, white=(), dim=(), lines=True,
     col = np.zeros((len(T) + 1, 4), np.float32)
     rgb = {s: np.array([PAPER[s].red(), PAPER[s].green(), PAPER[s].blue()], np.float32) for s in ("front", "back")}
     for k in range(len(T)):
-        c = rgb["front" if (n[k, 2] > 0) != (face[k] in white) else "back"]
+        c = rgb["front" if (n[k, 2] > 0) != (white is not None and bool(white[k])) else "back"]
         c = c * shade[k] if shade[k] <= 1 else c + (255 - c) * (shade[k] - 1)
         col[k, :3] = c * .35 + 255 * .65 if k in dim else c
         col[k, 3] = 255
@@ -548,13 +564,14 @@ def finished(p, rect, plan, spin=None, u=1.0, thumb=False, labels=True, done=Non
     R = Rx @ Ry
     Q = (T - centre) @ R.T
     white = {plan.tree.limb_between(n, plan.tree.adj[n][0][0]) for n in plan.tree.leaves if n in plan.flip}
-    swap = set(face[np.isin(limb, list(white))]) if white else ()
+    swap = np.isin(limb, list(white)) if white else None      # by triangle: one facet can run through many limbs
     dim = np.flatnonzero(~np.isin(limb, list(mark))) if mark is not None else ()
     box = None
     if was:                                             # one scale for the whole movement
         C = (np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]) - centre) @ R.T
         box = C[:, :2].min(0), C[:, :2].max(0)
-    fr = paper(p, rect, Q, face, u, 8 if thumb else 46, swap, set(dim.tolist()) if len(dim) else (), box=box)
+    fr = paper(p, rect, Q, face, u, 8 if thumb else 46, swap, set(dim.tolist()) if len(dim) else (), box=box,
+               layer=getattr(plan.g, "layer", None))
     if thumb or not labels:
         return
     spots = []
@@ -573,7 +590,8 @@ def back_showing(plan):
     for yaw, pitch in (STAND_SPIN if plan.pose > 2 else FINISH_SPIN, (0, 0), (-.6, -.5)):
         Ry = np.array([[math.cos(yaw), 0, -math.sin(yaw)], [0, 1, 0], [math.sin(yaw), 0, math.cos(yaw)]])
         Rx = np.array([[1, 0, 0], [0, math.cos(pitch), -math.sin(pitch)], [0, math.sin(pitch), math.cos(pitch)]])
-        paper(p, QRectF(0, 0, 260, 200), (T - T.mean((0, 1))) @ (Rx @ Ry).T, face, 1.0, 6, tally=out)
+        paper(p, QRectF(0, 0, 260, 200), (T - T.mean((0, 1))) @ (Rx @ Ry).T, face, 1.0, 6, tally=out,
+              layer=getattr(plan.g, "layer", None))
     p.end()
     return sum(out) / len(out)
 
@@ -589,6 +607,8 @@ def step(p, rect, plan, s, u=1.0, t=1.0, spin=None):
         limb_step(p, rect, plan, d, u)
     elif s.kind == "layers":
         layers(p, rect, plan, d, u)
+    elif s.kind == "collapse" and plan.moving and plan.loose:
+        target(p, rect, plan, u)
     elif s.kind == "collapse":
         solid(p, rect, plan, d["from"] + (d["to"] - d["from"]) * t, spin or (-0.5, 0.95), u)
     elif s.kind == "finish":

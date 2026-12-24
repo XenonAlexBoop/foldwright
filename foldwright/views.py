@@ -37,8 +37,13 @@ class Viewer(QWidget):
         if animate and self.last and not self.waiting():
             self.t, self.clock = 0.0, time.monotonic()
             self.timer.start()
-        self.setCursor(Qt.OpenHandCursor if step is not None and step.kind in ("collapse", "finish") else Qt.ArrowCursor)
+        self.setCursor(Qt.OpenHandCursor if self.turns() else Qt.ArrowCursor)
         self.update()
+
+    def turns(self):
+        """Can this picture be looked at from other sides?"""
+        s = self.step
+        return s is not None and (s.kind == "finish" or s.kind == "collapse" and not self.plan.loose)
 
     def waiting(self):
         """Is this animation still being worked out?"""
@@ -94,7 +99,7 @@ class Viewer(QWidget):
         if self.grab is not None:
             d = e.position() - self.grab
             self.grab = e.position()
-            if self.step is not None and self.step.kind not in ("collapse", "finish"):
+            if self.step is not None and not self.turns():
                 self._shift(self.shift + d)
                 return
             pose = self.step is not None and self.step.kind == "finish"

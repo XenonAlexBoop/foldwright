@@ -1076,6 +1076,7 @@ class Window(QMainWindow):
                 view.show_step(plan, view.step, here == 2 and self.pages.currentIndex() == 2)
         if plan is self.plan and self.stage.step is not None and self.stage.step.kind == "collapse":
             self._step_text(self.stage.step)
+            self.replay.setEnabled(draw.length(plan, self.stage.step) > 0)
 
     def _finished(self):
         self.worker = None
@@ -1334,7 +1335,9 @@ class Window(QMainWindow):
         self._arrange(min(w - SIDE - 14, h) > min(w, h - 270))
 
     def _step_text(self, s):
-        turn = "\n\nDrag the picture to look around it." if s.kind in ("collapse", "finish") else "\n\nScroll on the picture to zoom in, drag to move it, double-click to go back." if s.kind in ("sheet", "limb") else ""
+        flat = s.kind in ("sheet", "limb") or s.kind == "collapse" and self.plan.loose
+        turn = ("\n\nScroll on the picture to zoom in, drag to move it, double-click to go back." if flat else
+                "\n\nDrag the picture to look around it." if s.kind in ("collapse", "finish") else "")
         self.step_text.setText(s.text + turn)
 
     def move(self, d):

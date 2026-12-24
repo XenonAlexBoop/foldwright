@@ -67,14 +67,17 @@ class Stack:
         n = len(ids)
         # A unit tile of the strip is cut by its two diagonals into four quarters.
         tile = defaultdict(set)
+        own = defaultdict(set)      # what each limb has at each place: swung out of the base, that is all one sees there
         for k, p in enumerate(P):
             xs, zs = [q[0] for q in p], [q[1] for q in p]
             x = min(xs)
             # the right-angled corner says which two quarters the triangle covers
             corner = next(q for q in p if sum(r[0] == q[0] for r in p) == 2 and sum(r[1] == q[1] for r in p) == 2)
             z = min(zs)
-            tile[x, z, "l" if corner[0] == x else "r"].add(F[k])
-            tile[x, z, "t" if corner[1] > z else "b"].add(F[k])
+            limb = g.limb_of(k)[0]
+            for quarter in ("l" if corner[0] == x else "r", "t" if corner[1] > z else "b"):
+                tile[x, z, quarter].add(F[k])
+                own[x, z, quarter, limb].add(F[k])
         self.var = np.zeros((n, n), int)
         count = 0
         for fs in tile.values():
@@ -87,6 +90,7 @@ class Stack:
         # Consistency (a over b over c means a over c) has millions of cases; `_solve` adds
         # only those that a trial answer breaks.
         self.tiles = [np.array(sorted(fs)) for fs in {frozenset(fs) for fs in tile.values()} if len(fs) > 2]
+        self.places = sorted({tuple(sorted(fs)) for fs in own.values()}, key=lambda fs: (len(fs), fs))
         # creases and the paper running straight through where they land
         spots, across = defaultdict(list), defaultdict(set)
         self.mountain = {}
@@ -173,8 +177,27 @@ class Stack:
                 return None
         return False
 
+    def _colour(self):
+        """One switch per limb and place that, when on, keeps the back of the paper inside that limb."""
+        switch, out = int(self.var.max()), []
+        for fs in self.places:                          # thin flaps first: they are what is seen
+            switch += 1
+            up = [f for f in fs if self.side[f] > 0]
+            down = [f for f in fs if self.side[f] < 0]
+            if not up or not down:
+                continue
+            for f in down:                              # not on top: something facing up lies over it
+                self.S.add_clause([-switch] + [int(self.var[g, f]) for g in up])
+            for f in up:                                # not at the bottom: something facing down lies under it
+                self.S.add_clause([-switch] + [int(self.var[f, g]) for g in down])
+            out.append(switch)
+        return out
+
     def solve(self, mirror=None, patience=12.0):
-        """Directions {edge: M or V} of a possible stacking, as regular as can be."""
+        """Directions {edge: M or V} of a possible stacking, as regular as can be.
+
+        First of all the front colour should be outside on every limb, as far as the paper allows.
+        """
         S, m = self.S, self.mountain
         if not self._solve((), time.time() + 180):
             raise FigureError("I couldn't prove that this layout folds flat.")
@@ -185,14 +208,34 @@ class Stack:
             nonlocal best, keep
             if time.time() < stop and self._solve(keep + more, stop):
                 best, keep = self.truth, keep + more
+                return True
+            return False
 
+        first = int(self.var.max()) + len(self.places)      # switches are numbered: colour, then symmetry
+        wishes = self._colour()
+        twins = []
         if mirror:                                      # the same fold on both halves, if possible
-            top = int(self.var.max()) + 1
             for e, v in m.items():
                 w = m.get(mirror(e))
-                if w is not None and w != v:
-                    S.append_formula([[-top, -v, w], [-top, v, -w]])
-            attempt([top])
+                if w is not None and w != v and e < mirror(e):
+                    first += 1
+                    S.append_formula([[-first, -v, w], [-first, v, -w]])
+                    twins.append(first)
+        # All of both if the paper allows it.  Where it doesn't, symmetry gives way before colour does.
+        want = wishes + twins
+        while want and time.time() < stop:
+            done = self._solve(want, stop)
+            if done:
+                best, keep = self.truth, want
+                break
+            if done is None:
+                break
+            core = set(S.get_core() or want)
+            drop = max(core & set(twins)) if core & set(twins) else max(core)
+            want = [x for x in want if x != drop]
+        if not keep:                                    # out of time: take what can still be had, one by one
+            for wish in want:
+                attempt([wish])
         # prefer whole pleat lines of one direction: valleys low, mountains high
         lines = defaultdict(list)
         for e, v in m.items():

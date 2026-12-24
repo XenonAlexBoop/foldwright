@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from collections import defaultdict
 
 import numpy as np
 
@@ -201,16 +202,38 @@ class Model:
 
     def shape(self, done=None, slim=2.0):
         """The posed paper after `done` bends (may be a fraction), turned so that its front colour shows on the outside of the body."""
-        if self.flip is None:
-            best = []
-            for self.flip in (1, -1):
-                T, limb = self._shape(None, 2.0)[:2]
-                n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])[:, 2]
-                z = T[:, :, 2].mean(1)
-                body = np.isin(limb, [k for k, e in enumerate(self.tree.limbs) if e.u in self.on and e.v in self.on])
-                best.append((float((n * np.sign(np.round(z, 4)))[body].sum()), self.flip))
-            self.flip = max(best)[1]
+        if self.flip is None:                           # which half of the sheet lies on top of the flat stack
+            g = self.g
+            half = np.array([np.sign(sum(self._half(v) for v in tri)) for tri in g.tris])
+            self.flip = 1 if float((g.level * half).sum()) >= 0 else -1
         return self._shape(done, slim)
+
+    def _half(self, v):
+        """Which side of the axis of symmetry a point of the sheet is on: +1, -1, or 0."""
+        g = self.g
+        if not g.axis:
+            return 0.0
+        return float(np.sign(v[1] - v[0]) if g.axis == "diagonal" else np.sign(g.G / 2 - v[0]))
+
+    def _split(self):
+        """Per limb: may the two halves of the sheet be opened away from each other?
+
+        Only if one really lies above the other in the flat stack; where their layers are woven
+        together, pulling them apart would push paper through paper.
+        """
+        g = self.g
+        flat = [[(g.line[v], int(g.z[v])) for v in tri] for tri in g.tris]
+        cells = [defaultdict(list) for _ in self.tree.limbs]
+        for q, tri in enumerate(g.tris):
+            half = np.sign(sum(self._half(v) for v in tri)) * self.flip
+            spot = tuple(round(sum(p[i] for p in flat[q]) / 3, 2) for i in (0, 1))
+            cells[g.limb_of(q)[0]][spot].append((float(g.level[q]), half))
+        out = []
+        for spots in cells:
+            both = [v for v in spots.values() if {h for _, h in v} >= {1, -1}]
+            clean = sum(min(l for l, h in v if h == 1) > max(l for l, h in v if h == -1) for v in both)
+            out.append(1.0 if clean >= .95 * len(both) else 0.0)
+        return out
 
     def _shape(self, done, slim):
         """The folded paper itself, set in the drawn pose.
@@ -235,8 +258,7 @@ class Model:
         for n, v, k, par in self.walk:
             frame[k] = self._frame(k, paths[k], lean[n])
             lean[v] = frame[k][2][-1]
-        half = (lambda v: float(np.sign(v[1] - v[0]))) if g.axis == "diagonal" else (lambda v: float(np.sign(g.G / 2 - v[0]))) if g.axis else (lambda v: 0.0)
-        flip = self.flip
+        half, flip = self._half, self.flip
         # near and far side of the body: a limb stays on the side its paper comes from
         tip = {leaf: flip * half(g.points[i]) for i, leaf in enumerate(t.leaves)}
         side, deep = {self.root: 0}, {}
@@ -293,12 +315,14 @@ class Model:
                 K.append(k)
                 S.append(s)
             ix = {v: q for q, v in enumerate(V)}
+            tris = np.array([[ix[v] for v in tri] for tri in g.tris])
             self._where = dict(flip=flip, K=np.array(K), S=np.array(S), z=np.array([g.z[v] for v in V], float),
-                               f=np.array([half(v) * flip for v in V]), tris=np.array([[ix[v] for v in tri] for tri in g.tris]),
+                               f=np.array([half(v) * flip for v in V]), split=self._split(), tris=tris,
                                limb=np.array([g.limb_of(q)[0] for q in range(len(g.tris))]),
                                tips={leaf: ix[tuple(int(c) for c in g.points[i])] for i, leaf in enumerate(t.leaves)})
         W = self._where
-        X = np.zeros((len(W["K"]), 3))
+        X, flat = np.zeros((len(W["K"]), 3)), np.zeros((len(W["K"]), 2))
+        where = []                                      # per limb: what the second pass needs
         core = {k for k, e in enumerate(t.limbs) if e.u in self.on and e.v in self.on}
         for k in range(len(t.limbs)):
             m = W["K"] == k
@@ -310,13 +334,22 @@ class Model:
             at_ = lambda Q: np.c_[np.interp(x, arc, Q[:, 0]), np.interp(x, arc, Q[:, 1])]
             w = slip[k][s]
             h = np.minimum(W["z"][m] * ratio[k][s], w)
-            open_ = 1 - h / np.maximum(w, 1e-6)         # the pleats meet along the back and part at the belly
-            across = h - w / 2
+            where.append((k, m, x, w, 1 - h / np.maximum(w, 1e-6), h - w / 2, at_(P), at_(N), np.interp(x, arc, Z)))
+            flat[m] = where[-1][6] + where[-1][7] * where[-1][5][:, None]
+        # a limb can be turned over in the drawn pose: which way is then "up" in the stack of its layers
+        a, b, c = (flat[W["tris"][:, q]] for q in range(3))
+        ccw = np.sign((b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0]))
+        over = {k: 1.0 if float((ccw * g.turn)[W["limb"] == k].sum()) >= 0 else -1.0 for k in range(len(t.limbs))}
+        for k, m, x, w, open_, across, P, N, Z in where:    # the pleats meet along the back and part at the belly
             if deep[k]:
                 out_ = deep[k] * (.16 * wide + .06 * x + .05 * open_)
             else:
-                out_ = W["f"][m] * open_ * (.17 if self.side_view else .1 + .4 * stand * (k in core)) * w
-            roll = stand * (math.pi / 2 if k in core else math.radians(28))     # the body turns its back up, like a roof
-            X[m, :2] = at_(P) + at_(N) * (across * math.cos(roll) - out_ * math.sin(roll))[:, None]
-            X[m, 2] = across * math.sin(roll) + out_ * math.cos(roll) + np.interp(x, arc, Z)
+                # a body opens to a depth that follows the thickness it was drawn with; thin parts stay closed,
+                # as they are on a real model, so that the inside of their paper never shows
+                depth = (.3 if self.side_view else .4 * stand) if k in core else 0.0
+                out_ = over[k] * W["f"][m] * W["split"][k] * open_ * depth * w
+            # the body turns its back up, like a roof; one that can't be opened stays flat and keeps its width
+            roll = stand * ((math.pi / 2 if W["split"][k] else 0.0) if k in core else math.radians(28))
+            X[m, :2] = P + N * (across * math.cos(roll) - out_ * math.sin(roll))[:, None]
+            X[m, 2] = across * math.sin(roll) + out_ * math.cos(roll) + Z
         return X[W["tris"]], W["limb"], np.asarray(g.sheet_of), {n: X[q] for n, q in W["tips"].items()}

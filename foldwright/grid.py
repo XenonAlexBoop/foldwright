@@ -542,7 +542,30 @@ class GridPattern:
             if mv == "?":
                 self.edges[e] = ("F", "none")
         self.line, self.sheet_of, self.over = stack.X, stack.F, stack.over     # the flat stack itself
+        self._layers(stack)
         return self
+
+    def _layers(self, stack):
+        """Where each triangle lies in the flat stack, so that pictures show what is really on top.
+
+        level: -0.5 (bottom) to 0.5 (top).  turn: +1 if its front faces up in the stack, -1 if down.
+        layer: the two multiplied, which is the height counted along the triangle's own front.
+        """
+        below = (stack.var != 0) & stack.over           # below[a, b]: b lies under a
+        np.fill_diagonal(below, False)
+        level = np.zeros(stack.count)
+        left = np.ones(stack.count, bool)
+        waiting = below.sum(1)
+        while left.any():                               # lowest first; a woven ring is cut at its weakest
+            ready = np.flatnonzero(left & (waiting == waiting[left].min()))
+            for f in ready:
+                under = below[f] & ~left
+                level[f] = level[under].max() + 1 if under.any() else 0
+            left[ready] = False
+            waiting = waiting - below[:, ready].sum(1)
+        self.level = (level / max(1.0, level.max()) - .5)[stack.F]
+        self.turn = np.array([stack.side[f] for f in stack.F])
+        self.layer = self.level * self.turn
 
     def limb_of(self, k):
         """(limb, spare paper?) of triangle k."""

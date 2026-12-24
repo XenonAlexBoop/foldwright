@@ -35,7 +35,7 @@ jobs:
           sudo apt-get install -y xvfb libegl1 libgl1 libdbus-1-3 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1
       - run: pip install -r requirements.txt pyinstaller pillow
       - name: Check the folding maths
-        run: python tests/test_grid.py && python tests/test_layers.py
+        run: python tests/test_grid.py && python tests/test_layers.py && python tests/test_pictures.py
         shell: bash
       - name: Check that it recognises limbs
         if: runner.os == 'Windows'

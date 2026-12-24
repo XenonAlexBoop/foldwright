@@ -153,6 +153,11 @@ class GridPlan(Plan):
         """Has the folding been simulated yet?"""
         return self._frames is not None
 
+    @property
+    def loose(self):
+        """Did the simulation fail to close the sheet?  Its motion would only mislead then."""
+        return self._frames is not None and self._frames[0].shut < .8
+
     def frames(self, stop=lambda: False, patience=40.0):
         """(mesh, times, shapes): how the sheet closes.  Takes a while the first time."""
         if self._frames is None:
@@ -160,7 +165,13 @@ class GridPlan(Plan):
             if stop():
                 return got
             self._frames = got
-            if got[0].shut < .93:
+            if self.loose:
+                for s in self.steps:
+                    if s.kind == "collapse":
+                        s.text += ("\n\nThis pattern is too tight to animate faithfully, so instead of a movement the picture shows "
+                                   "the creased sheet and the flat base it has to close into. Close one limb at a time and press "
+                                   "each one flat before the next.")
+            elif got[0].shut < .93:
                 last = [s for s in self.steps if s.kind == "collapse"][-1]
                 last.text += (f"\n\nThis one is tight. The simulated paper stopped {got[0].shut * 100:.0f}% closed, so the picture shows it a little open. "
                               "By hand, close one limb at a time and press each one flat before the next.")

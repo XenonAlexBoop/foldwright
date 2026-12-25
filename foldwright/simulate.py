@@ -447,6 +447,7 @@ class Parts:
         rise = base_shape(g, mesh)[:, 2]                # a hint of which way each corner will go
         self.X = self.flat.copy()
         self.X[:, 2] = .05 * (rise - rise.mean()) / max(1, np.ptp(rise)) + np.random.default_rng(0).normal(0, 1e-3, N)
+        self.start = self.X
         self.seen = np.zeros(len(mesh.hinges))
         self.on = np.zeros(len(mesh.hinges), bool)
         self.done = []                                  # per part made: dict(shapes, shut, strain, ok)
@@ -498,6 +499,17 @@ class Parts:
                     return False
                 if got[2] and got[1] < max(.3, strain) and flatter(got[4]) > flatter(seen) + .005:
                     shapes, strain, X, seen = shapes + got[0][1:], got[1], got[3], got[4]
+            if flatter(seen) < .9 and i:
+                # Stuck: parts closed one by one can leave layers in each other's way.  Show the whole
+                # sheet coming together from the start instead, if that gets much further.
+                until = time.time() + patience
+                got = _close(mesh, self.contact, self.start, np.zeros_like(seen), sign * np.pi, np.where(sign == 0, 1.0, .6), 90, 30,
+                             halt=lambda: stop() or time.time() > until)
+                if stop():
+                    return False
+                if got[2] and got[1] < .3 and flatter(got[4]) > flatter(seen) + .08:
+                    shapes, strain, X, seen = [self.flat] + got[0][1:], got[1], got[3], got[4]
+                    new = sign != 0
         shut = float((sign * seen)[new].mean() / np.pi)
         ok = shut > .65 and strain < .45
         shapes = [self.flat] + shapes[1:] if i == 0 else shapes

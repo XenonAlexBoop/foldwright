@@ -71,7 +71,7 @@ With [Python 3.10 or newer](https://www.python.org/downloads/), [download the so
 
    Under *How hard* you decide how difficult it gets. The app starts from what your paper allows (16 × 16 squares on a 20 cm sheet) and you can pick a coarser or finer grid. A slider sets how many limb ends to fold; the ones left out turn pale in your drawing.
 2. **Choose.** Compare the options: the axis of symmetry corner to corner or edge to edge, and a coarser grid with fewer folds when the figure fits on one. *Look for an easier version* compares dozens of slightly different versions in two or three minutes and keeps the one that folds best.
-3. **Fold.** Every folding step is animated, at the speed you choose. Fold the grid, add the diagonals, gather the limbs, then bend them into the pose one at a time. Insects and other figures seen from above end up standing on their legs. Scroll on a diagram to zoom in. At the last step, *Save model* asks where to keep it and makes a folder with your model's name holding the drawing, a PDF tutorial, a full-size template to fold directly on, and a FOLD file for https://origamisimulator.org (a *Shape* that only fits an outline fold has no template or FOLD file). The next model is offered the same place. *Single files* saves one of them on its own.
+3. **Fold.** Every folding step is animated: pause it, drag through it, or watch it very slowly. Fold the grid, add the diagonals, close the base one part at a time (the creases of that part are drawn red and blue on the paper), then bend the limbs into the pose one at a time. Insects and other figures seen from above end up standing on their legs. Scroll on a diagram to zoom in. At the last step, *Save model* asks where to keep it and makes a folder with your model's name holding the drawing, a PDF tutorial, a full-size template to fold directly on, and a FOLD file for https://origamisimulator.org (a *Shape* that only fits an outline fold has no template or FOLD file). The next model is offered the same place. *Single files* saves one of them on its own.
 
 ### Your work is kept
 
@@ -84,7 +84,7 @@ Close the app whenever you like. The next time, your drawing, the ways to fold i
 | Ctrl+Z, Ctrl+Y | undo, redo |
 | Ctrl+Enter | find ways to fold it |
 | P, M, E, L, S | pencil, move, eraser, label, symmetry |
-| →, ←, Space | next step, previous step, play it again |
+| →, ←, Space | next step, previous step, pause or play the animation |
 | F1 | all shortcuts |
 
 There is a light and a dark look; it follows your computer unless you choose.
@@ -109,7 +109,7 @@ For drawn shapes it first finds the centre lines of the shape and treats those a
 ## Limits
 
 - You get the *base* in the pose you drew: the right limbs in about the right lengths. Rounding and expression are up to you.
-- After the creases are made, the paper gathers together almost all at once. That is normal for this kind of model and is the hardest part. The animation shows a sheet folded in simulation: layers can't pass through each other, though the paper may stretch a little. On dense patterns it may stop before it is fully closed, and the step then says so.
+- Closing the base is the hardest part. The tutorial does it a part at a time, each animated with a sheet folded in simulation: layers can't pass through each other, though the paper may stretch a little. In real paper some neighbouring creases want to move together, so take a part loosely and tighten it later. On dense patterns some parts can't be simulated; the step then shows the creases without movement and says so.
 - A limb can't be shorter than two grid squares. Smaller tips come out too long, and a step of the tutorial folds the extra inside. The card shows how close the lengths and the thickness are to your drawing.
 - The maths ignores paper thickness. A 32 × 32 grid needs thin paper of about 35 cm or more. The maximum is 24 limb ends.
 

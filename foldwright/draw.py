@@ -301,7 +301,7 @@ def length(plan, s):
     """How long a step's animation lasts, in seconds; 0 if it is a still picture."""
     if s.kind == "collapse":
         i = s.data["part"]
-        return 7.0 if plan.ready(i) and plan.sim.done[i]["ok"] else 0.0
+        return 8.0 if plan.ready(i) and plan.sim.done[i]["ok"] else 0.0
     if s.kind == "finish" and s.data.get("was"):
         return 1.8
     if s.kind == "sheet":
@@ -684,7 +684,7 @@ def save_tutorial(path, plan, name=""):
             if s.kind == "collapse" and plan.part(s.data["part"])["ok"]:
                 from . import table                     # paper can't move: show before and after
                 half = (height - 2) / 2
-                for q, t in enumerate((0.0, 1.0)):
+                for q, t in enumerate((.2, 1.0)):
                     table.picture(p, QRectF(15 * mm, y + q * (half + 2) * mm, 88 * mm, half * mm), plan, s.data["part"], t, None, u, False)
             else:
                 step(p, QRectF(15 * mm, y, 88 * mm, height * mm), plan, s, u)

@@ -19,34 +19,22 @@ from .tutorial import join
 TILT = .62                      # how far from straight above the table is first seen, in radians
 STEEPEST = 1.1
 SUN = np.array([-.45, .35, .82])
-MOVES = (.18, .86)              # the part of the animation in which the paper moves
+TURNS = .14                     # the part of the animation in which the sheet is turned for the next fold
+MOVES = (.24, .9)               # and the part in which the paper moves
 
 
 class _Camera:
-    """Looks at the table.  Everything the sheet goes through fits into `room`, unless the fold is a
-    small one (focus: its corners): then it comes closer, the way a folding video does."""
+    """Looks at the table, the sheet turned by `turn`.  view: (aim, scale) says what is in the middle of the
+    picture and how large; _framing gives them."""
 
-    def __init__(self, shapes, turn, tilt, room, focus):
-        flat = shapes[0]
+    def __init__(self, far, turn, tilt, centre=(0.0, 0.0), view=((0.0, 0.0), 1.0)):
         c, s = math.cos(turn), math.sin(turn)
         self.turn = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
         self.ahead = np.array([0, math.sin(tilt), -math.cos(tilt)])
         self.up = np.cross([1.0, 0, 0], self.ahead)
-        self.eye = -self.ahead * 2.6 * float(np.ptp(flat[:, :2], 0).max())
-        self.scale, self.offset = 1.0, np.zeros(2)
-        every = np.concatenate([flat] + [shapes[k] for k in range(0, len(shapes), 6)] + [shapes[-1]])
-        xy = self.see(self.world(every))[:, :2]
-        lo, hi = xy.min(0), xy.max(0)
-        self.scale = min(room.width() / (hi[0] - lo[0]), room.height() / (hi[1] - lo[1]))
-        aim = (lo + hi) / 2
-        size = float(np.ptp(flat[focus, :2], 0).max() / np.ptp(flat[:, :2], 0).max())
-        if size < .34:
-            near = min(2.3, .42 / max(size, 1e-3))
-            self.scale *= near
-            xy = self.see(self.world(np.concatenate([flat[focus], shapes[-1][focus]])))[:, :2]
-            spot = (xy.min(0) + xy.max(0)) / 2 / self.scale     # the offset is still zero here
-            aim = spot + (aim - spot) / near ** 2
-        self.offset = np.array([room.center().x(), room.center().y()]) - aim * self.scale
+        self.eye = -self.ahead * far
+        aim, self.scale = view
+        self.offset = np.array(centre, float) - np.asarray(aim) * self.scale
 
     def world(self, X):
         return X @ self.turn.T
@@ -57,6 +45,25 @@ class _Camera:
         z = d @ self.ahead
         xy = np.stack([d[..., 0] / z, -(d @ self.up) / z], -1)
         return np.concatenate([xy * self.scale + self.offset, (100.0 / z)[..., None]], -1)
+
+
+def _framing(made, shapes, H, flat, far, turn, tilt, room):
+    """What to look at for a part: the given shapes of its sheet fit into `room`, unless the fold is a
+    small one: then the picture comes closer, the way a folding video does."""
+    cam = _Camera(far, turn, tilt)
+    focus = np.unique(H[made["act"]][:, :2])
+    every = np.concatenate(shapes[::6] + [shapes[-1]])
+    xy = cam.see(cam.world(every))[:, :2]
+    lo, hi = xy.min(0), xy.max(0)
+    scale = min(room.width() / (hi[0] - lo[0]), room.height() / (hi[1] - lo[1]))
+    aim = (lo + hi) / 2
+    size = float(np.ptp(flat[focus, :2], 0).max() / np.ptp(flat[:, :2], 0).max())
+    if size < .34:
+        near = min(1.6, .36 / max(size, 1e-3))
+        xy = cam.see(cam.world(np.concatenate([made["shapes"][0][focus], made["shapes"][-1][focus]])))[:, :2]
+        spot = (xy.min(0) + xy.max(0)) / 2
+        scale, aim = scale * near, spot + (aim - spot) / near ** 2
+    return aim, scale
 
 
 def _strokes(img, Z, A, B, colour, width, alpha=1.0, along=None, mountain=None, slack=.01):
@@ -92,13 +99,6 @@ def _bend(X, H):
     n1, n2 = np.cross(b - a, c - a), np.cross(a - b, d - b)
     cos = (n1 * n2).sum(1) / (np.linalg.norm(n1, axis=1) * np.linalg.norm(n2, axis=1) + 1e-12)
     return np.arccos(np.clip(cos, -1, 1))
-
-
-def _turning(mesh, act):
-    """How to turn the sheet so that the part worked on is at the near edge."""
-    H = np.array(mesh.hinges)[act]
-    m = mesh.flat[H[:, :2]].mean((0, 1)) - mesh.flat.mean(0)
-    return -math.pi / 2 - math.atan2(m[1], m[0]) if np.linalg.norm(m) > .7 else 0.0
 
 
 def _paper(p, rect, plan, made, X, cam, q):
@@ -195,7 +195,7 @@ def _map(p, box, plan, made, turn, u, title):
     p.setBrush(QColor(255, 255, 255, 240))
     p.drawRoundedRect(box, 8 * u, 8 * u)
     inner = box.adjusted(6 * u, 6 * u, -6 * u, -(27 * u if title else 6 * u))
-    mid = mesh.flat.mean(0)
+    mid = (mesh.flat.min(0) + mesh.flat.max(0)) / 2
     c, s = math.cos(turn), math.sin(turn)
     R = np.array([[c, -s], [s, c]])
     corners = (np.array([[x, y] for x in (mesh.flat[:, 0].min(), mesh.flat[:, 0].max())
@@ -227,7 +227,8 @@ def _map(p, box, plan, made, turn, u, title):
         (x0, y0), (x1, y1) = np.min(spots, 0), np.max(spots, 0)
         p.setPen(pen(INK, 1.6 * u))
         p.setBrush(Qt.NoBrush)
-        p.drawRoundedRect(QRectF(x0, y0, x1 - x0, y1 - y0).adjusted(-3 * u, -3 * u, 3 * u, 3 * u), 5 * u, 5 * u)
+        around = QRectF(x0, y0, x1 - x0, y1 - y0).adjusted(-3 * u, -3 * u, 3 * u, 3 * u)
+        p.drawRoundedRect(around.intersected(inner.adjusted(-3 * u, -3 * u, 3 * u, 3 * u)), 5 * u, 5 * u)
     if title:
         p.setPen(INK)
         font(p, 11.5 * u, True)
@@ -260,10 +261,12 @@ def picture(p, rect, plan, i, t=1.0, spin=None, u=1.0, caption=True):
     made = plan.part(i)
     mesh = plan.sim.mesh
     times, shapes = made["times"], made["shapes"]
-    x = min(1.0, max(0.0, (t - MOVES[0]) / (MOVES[1] - MOVES[0])))
-    X = draw._moment(times, shapes, x * x * (3 - 2 * x))
+    def ease(x):
+        x = min(1.0, max(0.0, x))
+        return x * x * (3 - 2 * x)
+    X = draw._moment(times, shapes, ease((t - MOVES[0]) / (MOVES[1] - MOVES[0])))
     yaw, tilt = spin or (0.0, TILT)
-    turn = _turning(mesh, made["act"]) + yaw
+    tilt = min(STEEPEST, max(0.0, tilt))
     small = min(rect.width(), rect.height())
     u = u * min(1.25, max(.55, small / (560 * u)))
     p.save()
@@ -279,8 +282,27 @@ def picture(p, rect, plan, i, t=1.0, spin=None, u=1.0, caption=True):
     spare = max(0.0, rect.width() - rect.height())
     left = rect.width() * .03 + min(spare, side * .8)
     room = rect.adjusted(left, rect.height() * .04, -rect.width() * .03, -(58 * u if caption else rect.height() * .04))
-    focus = np.unique(np.array(mesh.hinges)[made["act"]][:, :2])
-    cam = _Camera(shapes, turn, min(STEEPEST, max(0.0, tilt)), room, focus)
+    H = np.array(mesh.hinges)
+    focus = np.unique(H[made["act"]][:, :2])
+    flat = plan.sim.flat
+    far = 2.6 * float(np.ptp(flat[:, :2], 0).max())
+    turn = made["turn"] + yaw
+    aim, scale = _framing(made, shapes, H, flat, far, turn, tilt, room)
+    closer = ease((t - MOVES[0]) / (MOVES[1] - MOVES[0]) * 2 - 1)          # follow the paper as it gets smaller
+    if closer:
+        aim1, scale1 = _framing(made, shapes[-1:], H, flat, far, turn, tilt, room)
+        aim, scale = aim + (aim1 - aim) * closer, scale * (scale1 / scale) ** closer
+    turning = 0.0
+    if i and t < TURNS and not made["alone"]:          # go on from how the step before was left
+        before = plan.part(i - 1)
+        if not before["alone"] and before["ok"]:
+            old = before["turn"] + yaw
+            turning = (turn - old + math.pi) % (2 * math.pi) - math.pi
+            aim0, scale0 = _framing(before, before["shapes"][-1:], H, flat, far, old, tilt, room)
+            f = ease(t / TURNS)
+            turn = old + turning * f
+            aim, scale = aim0 + (aim - aim0) * f, scale0 * (scale / scale0) ** f
+    cam = _Camera(far, turn, tilt, (room.center().x(), room.center().y()), (aim, scale))
     dev = p.device().devicePixelRatioF() * max(abs(p.transform().m11()), .2)
     most = max(rect.width(), rect.height())
     q = min(1.0, 700 / most) if draw.FAST else max(1.0, min(3.0, 1.6 * dev, math.sqrt(3e6 / max(1.0, rect.width() * rect.height()))))
@@ -293,7 +315,9 @@ def picture(p, rect, plan, i, t=1.0, spin=None, u=1.0, caption=True):
             own = [n for n in plan.tree.leaves if any(k in plan.both(limb) for _, k in plan.tree.adj[n])]
             reached = {tuple(mesh.flat[v]) for v in focus}
             tips = [plan.letter[n] for n in own if tuple(plan.g.points[plan.tree.leaves.index(n)]) in reached]
-        if t < MOVES[0]:
+        if abs(turning) > .35:
+            _caption(p, rect, 1, "Turn your paper like this", u)
+        elif t < MOVES[0]:
             _caption(p, rect, 1, "Find the red and blue lines on your paper", u)
         elif t < MOVES[1]:
             _caption(p, rect, 2, "Pinch the red lines and bring them together", u)

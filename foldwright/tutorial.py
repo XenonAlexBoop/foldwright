@@ -229,13 +229,13 @@ class GridPlan(Plan):
             k = part["limb"]
             start = ""
             if i == 0 and n > 1:
-                start = (f"The base is closed in {n} small steps. The picture is seen from above, with your paper on the table. "
-                         "It shows only the folds of the step you are on: red and blue dashed lines. Dark lines were folded in earlier "
-                         "steps; on your paper they stay folded.\n\n")
-            pinch = ("1.  Lay the paper on the table and turn it like the small map in the corner.\n"
+                start = (f"The base is closed in {n} steps. The picture is seen from above, with your paper on the table, and each "
+                         "step carries on from the one before: what you have folded stays folded. The red and blue dashed lines are "
+                         "the folds to make now.\n\n")
+            pinch = ("1.  Turn your paper like the picture. The small map shows where on the sheet you are.\n"
                      "2.  Pinch each red line, so that its ridge points up at you (mountain).\n"
                      "3.  Bring the red ridges together. The blue lines sink between them (valley).\n"
-                     "4.  Leave the rest of the sheet lying flat.")
+                     "4.  Keep what you folded before as it is.")
             if n == 1:
                 title = "Close the base"
                 text = "All the creases fold together.\n\n" + pinch + "\n5.  Press the base flat."
@@ -251,10 +251,9 @@ class GridPlan(Plan):
             out.append(Step(title, text, "collapse", {"part": i}))
         if n > 1:
             out.append(Step("Close the base",
-                            "Now every crease has been folded once. Bring all the gathered parts together at the same time: work round the "
-                            "sheet, pushing each tip a little further, then again, until the paper is as narrow as in the picture. Then press "
-                            "it flat.\n\nThis is the hardest step of the whole model, so take your time. If a spot resists, open it and look "
-                            "for a crease that points the wrong way.", "finish", {"done": 0, "slim": 0.0}))
+                            "Every part is folded now. Go round the sheet once more, pushing each tip a little further, until the paper "
+                            "is as narrow as in the picture. Then press it flat.\n\nIf a spot resists, open it and look for a crease "
+                            "that points the wrong way.", "finish", {"done": 0, "slim": 0.0}))
         return out
 
     def ready(self, part):
@@ -276,8 +275,13 @@ class GridPlan(Plan):
         if not made["ok"]:
             step.text += ("\n\nThe simulation couldn't close this part by itself, so there is no movement to show. The picture shows the "
                           "creases to fold. Take it slowly, a few creases at a time.")
-        elif made["twin"]:
-            step.text += "\n\nThe two sides are mirror images: the picture shows one. Then do the other the same way."
+        elif made["alone"]:
+            step.text += ("\n\nThis one is too tight for the simulation to fold on top of the others, so its picture starts from a flat "
+                          "sheet. On your paper, keep the earlier folds.")
+            if made["twin"]:
+                step.text += " The two sides are mirror images: the picture shows one. Then do the other the same way."
+        elif any(d["alone"] for d in self.sim.done[:i]):
+            step.text += "\n\nThe folds from the steps shown on a flat sheet are not in this picture. Keep them on your paper."
 
     # -- steps
     def _steps(self):

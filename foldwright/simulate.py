@@ -503,15 +503,15 @@ class Parts:
             if stop():
                 return False
             closed = (sign * got[4])[new].mean() / np.pi
-            score = closed - max(0, got[1] - .15)
+            score = closed - 2 * max(0, got[1] - .2)
             if last:
                 score += 2 * (sign * got[4])[sign != 0].mean() / np.pi
             if best is None or got[2] and score > best[0]:
                 best = (score, got)
             # good is good enough; fairly good is, too, once a few ways have been tried.  The last part
             # is judged by the whole sheet, which it leaves as the base.
-            judged, high = ((sign * got[4])[sign != 0].mean() / np.pi, .95) if last else (closed, .82)
-            if got[2] and got[1] < .35 and (judged > high or judged > high - .07 and tried >= 2) or time.time() - start > patience:
+            judged, high = ((sign * got[4])[sign != 0].mean() / np.pi, .95) if last else (closed, .85)
+            if got[2] and got[1] < .3 and (judged > high or judged > high - .07 and tried >= 2) or time.time() - start > patience:
                 break
         shapes, strain, done, X, seen = best[1]
         shut = float((sign * seen)[new].mean() / np.pi)

@@ -1365,6 +1365,8 @@ class Window(QMainWindow):
         flat = s.kind == "sheet" or s.kind == "collapse" and not self.stage.turns()
         turn = ("\n\nScroll on the picture to zoom in, drag to move it, double-click to go back." if flat else
                 "\n\nDrag the picture to look around it." if s.kind in ("collapse", "finish") else "")
+        if s.kind == "collapse" and not flat:
+            turn += " To follow it closely, choose Very slow, or drag the bar under the picture."
         self.step_text.setText(s.text + turn)
 
     def move(self, d):

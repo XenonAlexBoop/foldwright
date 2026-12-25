@@ -255,7 +255,6 @@ class GridPlan(Plan):
                 title = "Close the base: " + title[0].lower() + title[1:]
                 text += ("\n\nNow press the whole base flat, a little everywhere rather than hard in one place. "
                          "If a spot resists, open it and look for a crease that points the wrong way.")
-            text += ("\n\nTo watch it closely, choose Very slow under the picture, or drag the bar back and forth." if i == 0 else "")
             out.append(Step(title, text, "collapse", {"part": i}))
         return out
 

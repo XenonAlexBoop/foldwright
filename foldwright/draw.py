@@ -342,7 +342,7 @@ def part_step(p, rect, plan, i, u=1.0, t=1.0, spin=None):
         left, right = QRectF(rect.x(), rect.y(), w * .43, h), QRectF(rect.x() + w * .44, rect.y(), w * .56, h)
     else:
         left, right = QRectF(rect.x(), rect.y(), w, h * .46), QRectF(rect.x(), rect.y() + h * .46, w, h * .54)
-    pattern_part(p, left, plan, i, u)
+    pattern_part(p, left, plan, i, u * min(1.0, max(.7, min(left.width(), left.height()) / (420 * u))))     # small when printed
     if plan.part(i)["ok"]:
         solid(p, right, plan, t, spin or part_spin(plan, i), u, part=i)
     else:

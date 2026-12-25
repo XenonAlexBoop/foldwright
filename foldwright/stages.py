@@ -9,6 +9,7 @@ import numpy as np
 
 BODY = 60                   # creases at most in one piece of the body
 SMALL = 5                   # fewer than this isn't worth a step of its own
+HUGE = 130                  # more than this is too much to watch at once, whatever it belongs to
 
 
 def _inside(p, poly):
@@ -62,7 +63,7 @@ def split(g, mesh):
     out = []
     for *_, k, own in sorted(tips, key=lambda x: x[:3]):
         new = own & left
-        if not new.any():
+        if not new.any() or new.sum() > HUGE:           # most of the sheet: that is the body, in pieces
             continue
         left = left & ~new
         out.append(dict(limb=k, creases=new))

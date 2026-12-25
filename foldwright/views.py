@@ -79,7 +79,7 @@ class Viewer(QWidget):
             return False
         if s.kind == "collapse":
             part = s.data["part"]
-            return self.plan.ready(part) and (part is None or self.plan.sim.done[part]["ok"])
+            return self.plan.ready(part) and self.plan.sim.done[part]["ok"]
         return s.kind == "finish"
 
     def waiting(self):
@@ -143,7 +143,7 @@ class Viewer(QWidget):
             pose = self.step is not None and self.step.kind == "finish"
             a, b = self.spin or (draw.spin_of(self.plan, self.step) if self.step is not None else (-0.5, 0.95))
             self.spin = ([a - d.x() * .01, min(1.5, max(-1.5, b + d.y() * .01))] if pose else
-                         [a + d.x() * .01, min(1.55, max(-.2, b - d.y() * .01))])
+                         [a + d.x() * .01, min(1.1, max(0.0, b - d.y() * .01))])          # a table: not from below
             self.update()
 
     def paintEvent(self, _):

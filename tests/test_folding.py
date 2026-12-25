@@ -1,4 +1,5 @@
-"""Folds random simple figures in simulation, part by part: they must close, and paper may never pass through paper."""
+"""Folds random simple figures in simulation, part by part, on a table: each part must close, paper may never
+pass through paper, and nothing may sink into the table."""
 import math, os, sys
 from pathlib import Path
 import numpy as np
@@ -18,11 +19,12 @@ for i in range(int(sys.argv[1]) if len(sys.argv) > 1 else 3):
         for s in (1, -1):
             f.add_stroke([(x + math.copysign(math.cos(a) * l * k / 20, x), s * math.sin(a) * l * k / 20) for k in range(21)])
     for p in find_plans(dict(mode="stick", figure=f, stout=.45, paper=(20, 20))):
-        mesh, times, shapes = p.frames()
+        mesh = p.frames()
         c = _Contact(mesh)
-        hit = sum(c.crossing(X, c.pierce) for X in shapes[1:])
+        hit = sum(c.crossing(X, c.pierce) for d in p.sim.done for X in d["shapes"][1:])
+        low = min(float(X[:, 2].min()) for d in p.sim.done for X in d["shapes"])
         broken = sum(not d["ok"] for d in p.sim.done)
-        n, bad = n + 1, bad + (hit > 0 or mesh.shut < .8 or broken > 0)
-        print(i, len(p.tree.leaves), "tips", p.G, p.axis, f"{len(p.sim.done)} parts, closed {mesh.shut:.2f}", "crossings", hit, flush=True)
+        n, bad = n + 1, bad + (hit > 0 or mesh.shut < .8 or broken > 0 or low < -.4)
+        print(i, len(p.tree.leaves), "tips", p.G, p.axis, f"{len(p.sim.done)} parts, closed {mesh.shut:.2f}", "crossings", hit, f"lowest {low:.2f}", flush=True)
 print(n, "folds,", bad, "bad")
 sys.exit(bool(bad))

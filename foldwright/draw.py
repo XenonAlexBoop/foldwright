@@ -301,7 +301,7 @@ def length(plan, s):
     """How long a step's animation lasts, in seconds; 0 if it is a still picture."""
     if s.kind == "collapse":
         i = s.data["part"]
-        return 6.0 if plan.ready(i) and (i is None or plan.sim.done[i]["ok"]) else 0.0
+        return 7.0 if plan.ready(i) and plan.sim.done[i]["ok"] else 0.0
     if s.kind == "finish" and s.data.get("was"):
         return 1.8
     if s.kind == "sheet":
@@ -333,20 +333,6 @@ def pattern_part(p, rect, plan, i, u=1.0):
     _numbers(p, fr, G, 1, u)
     for j, n in enumerate(plan.tree.leaves):
         _chip(p, fr(plan.g.points[j]), plan.letter[n], u, INK, WHITE)
-
-
-def part_step(p, rect, plan, i, u=1.0, t=1.0, spin=None):
-    """One part of the closing: which creases, and the paper as they close."""
-    w, h = rect.width(), rect.height()
-    if w > 1.25 * h:
-        left, right = QRectF(rect.x(), rect.y(), w * .43, h), QRectF(rect.x() + w * .44, rect.y(), w * .56, h)
-    else:
-        left, right = QRectF(rect.x(), rect.y(), w, h * .46), QRectF(rect.x(), rect.y() + h * .46, w, h * .54)
-    pattern_part(p, left, plan, i, u * min(1.0, max(.7, min(left.width(), left.height()) / (420 * u))))     # small when printed
-    if plan.part(i)["ok"]:
-        solid(p, right, plan, t, spin or part_spin(plan, i), u, part=i)
-    else:
-        finished(p, right, plan, u=u, labels=False, done=0, slim=0.0)
 
 
 def square(p, rect, plan, u=1.0):
@@ -571,13 +557,6 @@ def _labels(p, fr, rect, spots, u):
         _chip(p, spot, text, u, INK, WHITE)
 
 
-def _view(spin):
-    yaw, pitch = spin
-    Rz = np.array([[math.cos(yaw), -math.sin(yaw), 0], [math.sin(yaw), math.cos(yaw), 0], [0, 0, 1]])
-    Rx = np.array([[1, 0, 0], [0, math.cos(pitch), math.sin(pitch)], [0, -math.sin(pitch), math.cos(pitch)]])
-    return Rz.T @ Rx.T                                  # x right, y up, z towards the viewer
-
-
 def _moment(times, shapes, t):
     """The shape at time t, part way between two that the simulation went through."""
     k = int(np.searchsorted(times, t))
@@ -587,64 +566,13 @@ def _moment(times, shapes, t):
     return shapes[k - 1] + (shapes[k] - shapes[k - 1]) * f
 
 
-def _part_creases(plan, i, Q):
-    """The creases of part i where they are on the paper, for paper() to draw."""
-    mesh = plan.sim.mesh
-    k = np.flatnonzero(plan.sim.parts[i]["creases"])
-    ends = np.array([mesh.hinges[j][:2] for j in k])
-    a, b = mesh.flat[ends[:, 0]], mesh.flat[ends[:, 1]]
-    d = b - a
-    d = d / np.linalg.norm(d, axis=1)[:, None]
-    d[(d[:, 0] < -1e-9) | (np.abs(d[:, 0]) <= 1e-9) & (d[:, 1] < 0)] *= -1
-    return Q[ends], np.stack([(a * d).sum(1), (b * d).sum(1)], 1), np.array(mesh.sign)[k] < 0
-
-
-def part_spin(plan, i):
-    """The side from which most of part i's creases can be seen once they are closed."""
-    made = plan.sim.done[i]
-    if "spin" not in made:
-        mesh, best = plan.sim.mesh, None
-        final = made["shapes"][-1]
-        usual = (-0.5, 0.95)
-        for spin in (usual, (0.7, 0.95), (-2.1, 0.95), (2.4, 0.95), (-0.5, 0.35), (0.7, 0.35), (-0.5, 1.45), (2.4, 0.35)):
-            Q = (final - (final.max(0) + final.min(0)) / 2) @ _view(spin)
-            T = Q[np.array(mesh.tris)]
-            lo, hi = Q[:, :2].min(0), Q[:, :2].max(0)
-            k = 260 / max(1e-9, (hi - lo).max())
-            Z, I = _raster((T[:, :, :2] - lo) * k + 4, T, np.zeros(len(T)), 270, 270)
-            E, along, mountain = _part_creases(plan, i, Q)
-            seen = len(_samples(Z, (E[:, :, :2] - lo) * k + 4, E[:, :, 2], along, mountain, .06)[0])
-            score = seen + .03 * float((I >= 0).sum()) ** .5 * len(E)
-            if best is None or score > best[0] * (1.2 if best[1] == usual else 1.0):
-                best = (score, spin)
-        made["spin"] = best[1]
-    return made["spin"]
-
-
-def solid(p, rect, plan, t, spin=(-0.5, 0.95), u=1.0, labels=True, part=None):
-    """The paper while it closes; t runs from 0 to 1 over part `part`, or over the whole closing."""
-    if part is None:
-        mesh, times, shapes = plan.frames()
-    else:
-        made = plan.part(part)
-        mesh, times, shapes = plan.sim.mesh, made["times"], made["shapes"]
-    P = _moment(times, shapes, t)
-    Q = (P - (P.max(0) + P.min(0)) / 2) @ _view(spin)
-    fr = paper(p, rect, Q[np.array(mesh.tris)], mesh.face, u, creases=None if part is None else _part_creases(plan, part, Q))
-    if labels:
-        mid = Q[:, :2].mean(0)
-        spots = []
-        for i, leaf in enumerate(plan.tree.leaves):
-            q = Q[mesh.index[tuple(int(c) for c in plan.g.points[i])]][:2]
-            spots.append((q, q - mid, plan.letter[leaf]))
-        _labels(p, fr, rect, spots, u)
-
-
 FINISH_SPIN, STAND_SPIN = (-0.32, 0.16), (0.4, -0.52)
 
 
 def spin_of(plan, s):
     """The angle a step's picture is first seen from."""
+    if s.kind == "collapse":
+        return (0.0, .62)                   # not turned, seen from a little in front of straight above
     if s.kind != "finish":
         return (-0.5, 0.95)
     return STAND_SPIN if s.data.get("slim", 2.0) > 2 else FINISH_SPIN
@@ -710,10 +638,11 @@ def step(p, rect, plan, s, u=1.0, t=1.0, spin=None):
         square(p, rect, plan, u)
     elif s.kind == "layers":
         layers(p, rect, plan, d, u)
-    elif s.kind == "collapse" and d["part"] is None:
-        solid(p, rect, plan, t, spin or (-0.5, 0.95), u)
+    elif s.kind == "collapse" and plan.part(d["part"])["ok"]:
+        from . import table
+        table.picture(p, rect, plan, d["part"], t, spin, u)
     elif s.kind == "collapse":
-        part_step(p, rect, plan, d["part"], u, t, spin)
+        pattern_part(p, rect, plan, d["part"], u)
     elif s.kind == "finish":
         finished(p, rect, plan, spin or spin_of(plan, s), u, done=d.get("done"), mark=d.get("mark"), slim=d.get("slim", 2.0), was=d.get("was"), t=t)
 
@@ -752,7 +681,13 @@ def save_tutorial(path, plan, name=""):
                 p.drawText(QRectF(150 * mm, 10 * mm, 45 * mm, 9 * mm), Qt.AlignRight | Qt.AlignVCenter,
                            f"Page {k // 3 + 1} of {-(-len(plan.steps) // 3)}")
             y = (top + row * (height + 3)) * mm
-            step(p, QRectF(15 * mm, y, 88 * mm, height * mm), plan, s, u)
+            if s.kind == "collapse" and plan.part(s.data["part"])["ok"]:
+                from . import table                     # paper can't move: show before and after
+                half = (height - 2) / 2
+                for q, t in enumerate((0.0, 1.0)):
+                    table.picture(p, QRectF(15 * mm, y + q * (half + 2) * mm, 88 * mm, half * mm), plan, s.data["part"], t, None, u, False)
+            else:
+                step(p, QRectF(15 * mm, y, 88 * mm, height * mm), plan, s, u)
             p.setPen(INK)
             font(p, 4.4 * mm, True)
             box = QRectF(110 * mm, y + 5 * mm, 85 * mm, height * mm)

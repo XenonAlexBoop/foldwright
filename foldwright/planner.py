@@ -232,10 +232,10 @@ def easier_plan(job, say=lambda text: None, stop=lambda: False, patience=75.0, b
         plan.frames(stop)
         if not plan.moving:
             break
-        mesh = plan.frames()[0]
-        merit = len(plan.creases) / 60 + 3 * max(0, .98 - mesh.shut) + max(0, .6 - mesh.worst) + max(0, mesh.strain - .12) + 2 * back
+        mesh = plan.frames()
+        merit = len(plan.creases) / 60 + 3 * max(0, .95 - mesh.shut) + max(0, .6 - mesh.worst) + max(0, mesh.strain - .12) + 2 * back
         done.append((merit, n, plan))
-        if len(done) >= 4 and min(done)[2].frames()[0].shut > .97:
+        if len(done) >= 4 and min(done)[2].frames().shut > .92:
             break
     if not done:
         return None

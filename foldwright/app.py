@@ -1205,13 +1205,13 @@ class Window(QMainWindow):
             self.big.show_step(plan, plan.steps[-1])
             self.caption.setText("The front of the sheet when every edge is folded behind.")
             return
-        s = Step("", "", "collapse", {"part": None}) if k == 2 else \
+        s = Step("", "", "finish", {"done": 0, "slim": 0.0}) if k == 2 else \
             next(s for s in reversed(plan.steps) if s.kind == ("finish", "sheet")[k])
         self.big.show_step(plan, s, False)
         self.caption.setText(("The folded paper in the pose from your drawing. Drag to turn it.",
                               f"Every crease is a line of the {plan.G} × {plan.G} grid or a diagonal through its corners. Red is mountain, blue is valley."
                               + (" The wide grey line is the axis of symmetry." if plan.axis else ""),
-                              "Straight after folding, seen from above. Then each limb is bent into place. Drag to turn it.")[k])
+                              "The folded base, straight after closing. Then each limb is bent into place. Drag to turn it.")[k])
 
     # -- page 3
     def _fold_page(self):

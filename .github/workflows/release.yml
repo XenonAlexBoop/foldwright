@@ -107,6 +107,6 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then
             gh release create "$v" "${{ matrix.file }}" --target "$GITHUB_SHA" --title "Foldwright $v" --notes "**Windows:** Foldwright-Setup.exe installs it, no administrator needed. **Mac:** AppleSilicon for M1 or newer, Intel for older Macs. **Linux:** Foldwright-Linux.tar.gz. Python is not needed."
           else
-            for i in $(seq 60); do gh release view "$v" >/dev/null 2>&1 && break; sleep 20; done
+            for i in $(seq 200); do gh release view "$v" >/dev/null 2>&1 && break; sleep 20; done
             gh release upload "$v" "${{ matrix.file }}" --clobber
           fi

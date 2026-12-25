@@ -1751,6 +1751,7 @@ def leave(code=0):
     On Windows an ordinary exit lets every library clean up first, and that can wait forever for
     a lock held by the search that was just cut off.  The program would stay behind, unseen.
     """
+    background.stop(True)                               # nothing else will: ending at once skips that
     if sys.platform == "win32":
         import ctypes
         k = ctypes.WinDLL("kernel32")

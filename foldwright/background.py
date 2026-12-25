@@ -13,6 +13,7 @@ import hashlib
 import multiprocessing
 import os
 import pickle
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -26,6 +27,8 @@ LIMIT = 150_000_000         # bytes kept there; the oldest go first
 _child = None               # (process, pipe)
 _asked = None               # the job the child is busy with
 _answers = {}
+_gate = threading.Lock()
+_closing = False            # the program is on its way out: start nothing more
 
 
 def name_of(mesh, parts):
@@ -72,7 +75,19 @@ def save(name, i, got):
 
 
 def _serve(pipe):
-    """The second process: fold one part, send it back, wait for the next."""
+    """The second process.  It must never outlive the window, nor put up a window of its own to complain:
+    whatever goes wrong here, it just ends, and the window carries on without it."""
+    try:
+        parent = multiprocessing.parent_process()
+        if parent is not None:                  # the window was closed, or killed, in the middle of a part
+            threading.Thread(target=lambda: (parent.join(), os._exit(0)), daemon=True).start()
+        _fold(pipe)
+    finally:
+        os._exit(0)
+
+
+def _fold(pipe):
+    """Fold one part, send it back, wait for the next."""
     from . import simulate
     if hasattr(os, "nice"):
         os.nice(5)                                              # the window comes first
@@ -82,10 +97,7 @@ def _serve(pipe):
         ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), below_normal)
     contacts = {}
     while True:
-        try:
-            name, mesh, parts, state = pipe.recv()
-        except (EOFError, OSError):
-            return
+        name, mesh, parts, state = pipe.recv()
         try:
             sheet = simulate.Parts.resume(mesh, parts, state)
             sheet.contact = contacts.get(name)
@@ -96,14 +108,17 @@ def _serve(pipe):
             pipe.send(("failed", traceback.format_exc()))
 
 
-def stop():
-    global _child, _asked
-    if _child is not None:
-        process, pipe = _child
-        _child, _asked = None, None
-        pipe.close()
-        process.kill()
-        process.join(2)
+def stop(for_good=False):
+    """End the second process.  for_good: the program is closing."""
+    global _child, _asked, _closing
+    with _gate:
+        _closing = _closing or for_good
+        if _child is not None:
+            process, pipe = _child
+            _child, _asked = None, None
+            process.kill()
+            process.join(2)
+            pipe.close()
 
 
 def work(name, sheet, halt):
@@ -114,15 +129,18 @@ def work(name, sheet, halt):
     since = time.monotonic()
     try:
         while job not in _answers:
-            if _child is None:
-                context = multiprocessing.get_context("spawn")
-                ours, theirs = context.Pipe()
-                process = context.Process(target=_serve, args=(theirs,), daemon=True)
-                process.start()
-                theirs.close()
-                _child = process, ours
-                atexit.register(stop)
-            pipe = _child[1]
+            with _gate:
+                if _closing:
+                    return None
+                if _child is None:
+                    context = multiprocessing.get_context("spawn")
+                    ours, theirs = context.Pipe()
+                    process = context.Process(target=_serve, args=(theirs,), daemon=True)
+                    process.start()
+                    theirs.close()
+                    _child = process, ours
+                    atexit.register(stop, True)
+                process, pipe = _child
             if _asked is None:
                 pipe.send((name, sheet.mesh, sheet.parts, sheet.state()))
                 _asked = job
@@ -134,12 +152,14 @@ def work(name, sheet, halt):
                 _asked = None
             elif halt():
                 return None
-            elif not _child[0].is_alive():
+            elif not process.is_alive():
                 raise RuntimeError("the simulation process stopped")
             elif time.monotonic() - since > 400:        # far longer than the slowest part of the densest sheet
                 raise RuntimeError("the simulation process doesn't answer")
         return _answers.pop(job)
-    except (OSError, EOFError, RuntimeError):
+    except Exception:
+        if _closing:
+            return None
         from . import store
         store.log("simulating inside the window instead:\n" + traceback.format_exc())
         stop()

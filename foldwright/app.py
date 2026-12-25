@@ -23,7 +23,7 @@ from .figure import FIGURES, SHAPES, Figure
 from .planner import (GRIDS, SMALLEST, find_plans, fitting_grid, grow_tree, ladder, read_drawing, suggested,   # noqa: F401
                       tree_levels)
 from .subjects import SUBJECTS
-from .tutorial import OutlinePlan
+from .tutorial import OutlinePlan, Step
 from .views import Card, Gallery, Improver, Viewer, Worker, figure_picture
 from .widgets import button, card, label, restyle, tool
 
@@ -34,7 +34,7 @@ TOOLS = (("Pencil", "draw", "pencil", "P", "Draw a stroke"),
          ("Eraser", "erase", "eraser", "E", "Click a limb or shape to remove it"),
          ("Label", "label", "label", "L", "Say what each limb is, or drag it thicker"),
          ("Symmetry", "symmetry", "symmetry", "S", "Drag along the body to set the axis, or click a limb to set its twin"))
-SPEEDS = (("Slow", .5), ("Normal speed", 1.0), ("Fast", 2.0))
+SPEEDS = (("Very slow", .15), ("Slow", .45), ("Normal speed", 1.0), ("Fast", 2.0))
 SIDE = 320                      # width of the text beside the picture
 HOME = 3                        # the start page; 0 is Draw, 1 Choose, 2 Fold
 FILES = "Foldwright drawing (*.foldwright *.json)"
@@ -211,7 +211,7 @@ class Window(QMainWindow):
         for _, name, _, key, _ in TOOLS:
             QShortcut(QKeySequence(key), self.pages.widget(0), lambda name=name: self.set_tool(name), context=Qt.WidgetWithChildrenShortcut)
         fold = self.pages.widget(2)
-        for key, slot in ((Qt.Key_Right, lambda: self.move(1)), (Qt.Key_Left, lambda: self.move(-1)), (Qt.Key_Space, lambda: self.stage.replay()),
+        for key, slot in ((Qt.Key_Right, lambda: self.move(1)), (Qt.Key_Left, lambda: self.move(-1)), (Qt.Key_Space, lambda: self.stage.toggle()),
                           (Qt.Key_Home, lambda: self.steps.setCurrentRow(0)), (Qt.Key_End, lambda: self.steps.setCurrentRow(self.steps.count() - 1))):
             QShortcut(QKeySequence(key), fold, slot, context=Qt.WidgetWithChildrenShortcut)
         self.menu.aboutToShow.connect(self._fill_recent)
@@ -293,14 +293,14 @@ class Window(QMainWindow):
         if s.get("paper") in PAPERS:
             self.paper.setCurrentText(s["paper"])
         self.finest.setCurrentIndex(self._setting("finest", 0) % self.finest.count())
-        self.speed.setCurrentIndex(self._setting("speed", 1) % self.speed.count())
+        self.speed.setCurrentIndex(self._setting("pace", 2) % self.speed.count())
         if isinstance(s.get("geometry"), str):
             self.restoreGeometry(QByteArray(base64.b64decode(s["geometry"])))
 
     def _settings_now(self):
         return dict(theme=self.theme_mode, front=draw.PAPER["front"].name(), back=self.back_colour.name(), one_colour=self.one_colour.isChecked(),
                     w_cm=self.w_cm.value(), h_cm=self.h_cm.value(), paper=self.paper.currentText(), finest=self.finest.currentIndex(),
-                    speed=self.speed.currentIndex(), geometry=base64.b64encode(bytes(self.saveGeometry())).decode())
+                    pace=self.speed.currentIndex(), geometry=base64.b64encode(bytes(self.saveGeometry())).decode())
 
     def _touch(self):
         """Something worth keeping changed: write it down in a moment."""
@@ -1069,14 +1069,13 @@ class Window(QMainWindow):
         self._touch()
 
     def _moved(self, plan):
-        """An option's animation is ready: show it if it is being waited for."""
+        """More of an option's animation is ready: show it if it is being waited for."""
         self.plans_unsaved = True
         for view, here in ((self.big, 1), (self.stage, 2)):
-            if view.plan is plan and view.step is not None and view.step.kind == "collapse":
-                view.show_step(plan, view.step, here == 2 and self.pages.currentIndex() == 2)
+            if view.plan is plan:
+                view.arrived(here == 2 and self.pages.currentIndex() == 2)
         if plan is self.plan and self.stage.step is not None and self.stage.step.kind == "collapse":
             self._step_text(self.stage.step)
-            self.replay.setEnabled(draw.length(plan, self.stage.step) > 0)
 
     def _finished(self):
         self.worker = None
@@ -1206,7 +1205,8 @@ class Window(QMainWindow):
             self.big.show_step(plan, plan.steps[-1])
             self.caption.setText("The front of the sheet when every edge is folded behind.")
             return
-        s = next(s for s in reversed(plan.steps) if s.kind == ("finish", "sheet", "collapse")[k])
+        s = Step("", "", "collapse", {"part": None}) if k == 2 else \
+            next(s for s in reversed(plan.steps) if s.kind == ("finish", "sheet")[k])
         self.big.show_step(plan, s, False)
         self.caption.setText(("The folded paper in the pose from your drawing. Drag to turn it.",
                               f"Every crease is a line of the {plan.G} × {plan.G} grid or a diagonal through its corners. Red is mountain, blue is valley."
@@ -1259,14 +1259,21 @@ class Window(QMainWindow):
         nav = QVBoxLayout(self.nav)
         nav.setContentsMargins(0, 0, 0, 0)
         play = QHBoxLayout()
-        self.replay = button("Play again", lambda: self.stage.replay(), tip="Space")
+        self.replay = button("Play again", lambda: self.stage.toggle(), tip="Space")
+        self.scrub = QSlider(Qt.Horizontal)
+        self.scrub.setRange(0, 1000)
+        self.scrub.setSingleStep(10)
+        self.scrub.setAccessibleName("Position in the animation")
+        self.scrub.setToolTip("Drag to go through the animation yourself")
+        self.scrub.valueChanged.connect(lambda v: self.stage.seek(v / 1000))
+        self.stage.ticked.connect(self._ticked)
         self.speed = QComboBox()
         self.speed.addItems([t for t, _ in SPEEDS])
-        self.speed.setCurrentIndex(1)
+        self.speed.setCurrentIndex(2)
         self.speed.setAccessibleName("Animation speed")
         self.speed.currentIndexChanged.connect(self._speed_chosen)
         play.addWidget(self.replay)
-        play.addStretch()
+        play.addWidget(self.scrub, 1)
         play.addWidget(self.speed)
         nav.addLayout(play)
         go = QHBoxLayout()
@@ -1281,6 +1288,17 @@ class Window(QMainWindow):
         self.wide = None
         self._arrange(True)
         return page
+
+    def _ticked(self):
+        """The buttons under the picture follow the animation."""
+        v = self.stage
+        moves = v.plan is not None and v.step is not None and draw.length(v.plan, v.step) > 0
+        self.replay.setEnabled(moves)
+        self.replay.setText("Pause" if v.playing() else "Play" if moves and v.t < 1 else "Play again")
+        self.scrub.setEnabled(moves)
+        self.scrub.blockSignals(True)
+        self.scrub.setValue(round(v.t * 1000) if moves else 0)
+        self.scrub.blockSignals(False)
 
     def _speed_chosen(self, k):
         self.stage.speed = SPEEDS[k][1]
@@ -1306,7 +1324,6 @@ class Window(QMainWindow):
         self.text_scroll.verticalScrollBar().setValue(0)
         self.back.setEnabled(k > 0)
         self.next.setText("Next step" if k < n - 1 else "Save model…")
-        self.replay.setEnabled(draw.length(self.plan, s) > 0)
         self.stage.show_step(self.plan, s, self.pages.currentIndex() == 2)
 
     def _next(self):
@@ -1345,7 +1362,7 @@ class Window(QMainWindow):
         self._arrange(min(w - SIDE - 14, h) > min(w, h - 270))
 
     def _step_text(self, s):
-        flat = s.kind in ("sheet", "limb") or s.kind == "collapse" and self.plan.loose
+        flat = s.kind == "sheet" or s.kind == "collapse" and not self.stage.turns()
         turn = ("\n\nScroll on the picture to zoom in, drag to move it, double-click to go back." if flat else
                 "\n\nDrag the picture to look around it." if s.kind in ("collapse", "finish") else "")
         self.step_text.setText(s.text + turn)

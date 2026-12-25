@@ -14,6 +14,8 @@ from .draw import SOFT, pen
 from .planner import easier_plan, find_plans
 
 class Viewer(QWidget):
+    ticked = Signal()           # the animation moved on, started or stopped
+
     def __init__(self):
         super().__init__()
         self.setMinimumSize(420, 380)
@@ -34,20 +36,55 @@ class Viewer(QWidget):
         self.plan, self.step = plan, step
         self.timer.stop()
         self.t, self.last = 1.0, draw.length(plan, step) if step is not None else 0
-        if animate and self.last and not self.waiting():
+        self.waited = self.waiting()
+        if animate and self.last and not self.waited:
             self.t, self.clock = 0.0, time.monotonic()
             self.timer.start()
         self.setCursor(Qt.OpenHandCursor if self.turns() else Qt.ArrowCursor)
         self.update()
+        self.ticked.emit()
+
+    def arrived(self, animate):
+        """More of the simulation is ready: if that is what the picture was waiting for, show it."""
+        if getattr(self, "waited", False) and not self.waiting():
+            self.show_step(self.plan, self.step, animate)
+
+    def playing(self):
+        return self.timer.isActive()
+
+    def toggle(self):
+        """Stop the animation where it is, or go on; from the start again when it has ended."""
+        if self.playing():
+            self.timer.stop()
+        elif self.t >= 1:
+            return self.replay()
+        elif self.last and not self.waiting():
+            self.clock = time.monotonic()
+            self.timer.start()
+        self.update()
+        self.ticked.emit()
+
+    def seek(self, t):
+        """Hold the animation at a moment of it."""
+        if self.step is not None and self.last and not self.waiting():
+            self.timer.stop()
+            self.t = min(1.0, max(0.0, t))
+            self.update()
+            self.ticked.emit()
 
     def turns(self):
         """Can this picture be looked at from other sides?"""
         s = self.step
-        return s is not None and (s.kind == "finish" or s.kind == "collapse" and not self.plan.loose)
+        if s is None:
+            return False
+        if s.kind == "collapse":
+            part = s.data["part"]
+            return self.plan.ready(part) and (part is None or self.plan.sim.done[part]["ok"])
+        return s.kind == "finish"
 
     def waiting(self):
         """Is this animation still being worked out?"""
-        return self.step is not None and self.step.kind == "collapse" and not self.plan.moving
+        return self.step is not None and self.step.kind == "collapse" and not self.plan.ready(self.step.data["part"])
 
     def wheelEvent(self, e):
         """Zoom towards the pointer."""
@@ -84,6 +121,7 @@ class Viewer(QWidget):
             self.t = 1.0
             self.timer.stop()
         self.update()
+        self.ticked.emit()
 
     def hideEvent(self, _):
         self.timer.stop()
@@ -117,7 +155,7 @@ class Viewer(QWidget):
         if self.waiting():
             p.setPen(SOFT)
             draw.font(p, 15)
-            p.drawText(QRectF(self.rect()), Qt.AlignCenter, "Folding a sheet in simulation…\nThe animation appears here as soon as it is ready.")
+            p.drawText(QRectF(self.rect()), Qt.AlignCenter, "Folding a sheet in simulation…\nThe animation of this step appears here as soon as it is ready.")
         elif self.step is not None:
             draw.FAST = self.timer.isActive() or self.grab is not None
             edge = QPainterPath()
@@ -294,7 +332,8 @@ class Worker(QThread):
         while left and not self.halt:
             plan = self.wanted if self.wanted in left else left[0]
             # somebody waiting for another option's animation: put this one aside and make that one
-            plan.frames(lambda: self.halt or self.waiting and self.wanted is not plan and self.wanted in left)
+            plan.frames(lambda: self.halt or self.waiting and self.wanted is not plan and self.wanted in left,
+                        lambda: self.moved.emit(plan))
             if plan.moving:
                 left.remove(plan)
                 self.moved.emit(plan)

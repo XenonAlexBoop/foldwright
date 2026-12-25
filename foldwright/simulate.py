@@ -494,7 +494,7 @@ class Parts:
         aim = np.where(on, sign * np.pi, 0.0)
         start, best = time.time(), None
         # once a sheet has refused one part, trying hard for the later ones only keeps people waiting
-        for steps, press, hold, give in TRIES[:1 if any(not d["ok"] for d in self.done) else None]:
+        for tried, (steps, press, hold, give) in enumerate(TRIES[:1 if any(not d["ok"] for d in self.done) else None]):
             # creases still to come give way; those inside a facet keep it flat
             insist = np.where(sign == 0, 1.0, np.where(on, hold * (2.5 if last else 1), give))
             limit = min(start + patience, time.time() + (patience if best is None else patience / 3))
@@ -504,9 +504,14 @@ class Parts:
                 return False
             closed = (sign * got[4])[new].mean() / np.pi
             score = closed - max(0, got[1] - .15)
+            if last:
+                score += 2 * (sign * got[4])[sign != 0].mean() / np.pi
             if best is None or got[2] and score > best[0]:
                 best = (score, got)
-            if got[2] and closed > .85 and got[1] < .3 or time.time() - start > patience:
+            # good is good enough; fairly good is, too, once a few ways have been tried.  The last part
+            # is judged by the whole sheet, which it leaves as the base.
+            judged, high = ((sign * got[4])[sign != 0].mean() / np.pi, .95) if last else (closed, .82)
+            if got[2] and got[1] < .35 and (judged > high or judged > high - .07 and tried >= 2) or time.time() - start > patience:
                 break
         shapes, strain, done, X, seen = best[1]
         shut = float((sign * seen)[new].mean() / np.pi)

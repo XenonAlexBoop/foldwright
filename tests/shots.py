@@ -22,7 +22,7 @@ for m, names in (("stick", FIGURES), ("shape", SHAPES)):
 w.set_mode("stick"); w.paper.setCurrentText("A4 sheet"); run("T. rex"); w.cards.button(len(w.plans) - 1).click(); snap("detail"); w.cards.button(0).click(); w.preview(1); snap("cp"); w.preview(2); snap("base"); w.go(2)
 for i, s in enumerate(w.plan.steps):
     w.steps.setCurrentRow(i); w.stage.timer.stop()
-    if s.kind == "collapse": w.stage.t = s.data["to"]; w.stage.update()
+    if s.kind == "collapse": w.stage.t = 1.0; w.stage.update()
     snap(f"s{i+1:02d}")
 draw.save_tutorial(out / "tutorial.pdf", w.plan); draw.save_template(out / "template.pdf", w.plan)
 draw.save_fold(out / "cp.fold", w.plan)

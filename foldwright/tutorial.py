@@ -150,31 +150,22 @@ class GridPlan(Plan):
 
     @property
     def moving(self):
-        """Has the folding been simulated yet?"""
+        """Has all of the folding been simulated?"""
         return self._frames is not None
 
-    @property
-    def loose(self):
-        """Did the simulation fail to close the sheet?  Its motion would only mislead then."""
-        return self._frames is not None and self._frames[0].shut < .8
-
-    def frames(self, stop=lambda: False, patience=40.0):
-        """(mesh, times, shapes): how the sheet closes.  Takes a while the first time."""
-        if self._frames is None:
-            got = simulate.fold(self.g, patience, stop)
-            if stop():
-                return got
-            self._frames = got
-            if self.loose:
-                for s in self.steps:
-                    if s.kind == "collapse":
-                        s.text += ("\n\nThis pattern is too tight to animate faithfully, so instead of a movement the picture shows "
-                                   "the creased sheet and the flat base it has to close into. Close one limb at a time and press "
-                                   "each one flat before the next.")
-            elif got[0].shut < .93:
-                last = [s for s in self.steps if s.kind == "collapse"][-1]
-                last.text += (f"\n\nThis one is tight. The simulated paper stopped {got[0].shut * 100:.0f}% closed, so the picture shows it a little open. "
-                              "By hand, close one limb at a time and press each one flat before the next.")
+    def frames(self, stop=lambda: False, on_part=None):
+        """(mesh, times, shapes): how the sheet closes, part after part.  Takes a while the first time."""
+        while self._frames is None:
+            made = len(self.sim.done)
+            if made < len(self.sim.parts):
+                if self.part(made, stop) is None:
+                    return None
+                if on_part:
+                    on_part()
+                continue
+            n, done, mesh = len(self.sim.parts), self.sim.done, self.sim.mesh
+            mesh.shut = done[-1]["total"]
+            self._frames = (mesh, [(i + x) / n for i, d in enumerate(done) for x in d["times"]], [x for d in done for x in d["shapes"]])
         return self._frames
 
     def shape(self, done=None, slim=2.0):
@@ -225,6 +216,70 @@ class GridPlan(Plan):
         if n is not None and "′" in self.letter[n]:
             n = self.model.twin[n]
         return f"limbs {self.tip(n)} and {self.tip(self.model.twin[n])}" if n is not None else self.limb_name(k) + ", and its twin"
+
+    # -- closing the base, part by part
+    def _part_steps(self):
+        g, t = self.g, self.tree
+        sim = self.sim = simulate.Parts(g)
+        sign, n = sim.mesh.sign, len(sim.parts)
+        bodies = [i for i, part in enumerate(sim.parts) if part["limb"] is None]
+        out = []
+        for i, part in enumerate(sim.parts):
+            k = part["limb"]
+            start = (f"The base closes in {n} small steps, one part at a time. " if i == 0 and n > 1 else "") + (
+                "Only the red and blue lines in the picture are folded in this step. Black lines are done already. "
+                "The rest of the sheet stays open and loose, so don't force it.\n\n")
+            pinch = ("1.  Find those lines on your paper. They are creased already.\n"
+                     "2.  Pinch each red line between finger and thumb, so that its ridge points at you (mountain).\n"
+                     "3.  Push each blue line away from you, so that it makes a groove (valley).\n")
+            if n == 1:
+                title = "Close the base"
+                text = ("All the creases fold together.\n\n" + pinch +
+                        "4.  Starting at the tips, bring the ridges together a little at a time all round the sheet, then press it flat.")
+            elif k is not None:
+                leaves = [q for q in t.leaves if any(x in self.both(k) for _, x in t.adj[q])]
+                ends = [f"{self.letter[q]} at {int(g.points[t.leaves.index(q)][0])},{int(g.points[t.leaves.index(q)][1])}" for q in leaves]
+                title = f"Gather {self.both_name(k)}"
+                text = (start + f"Tip{'s' * (len(ends) > 1)}: {join(ends)} (line across, line up).\n\n" + pinch +
+                        "4.  Start at the tip and work towards the middle of the sheet. Bring neighbouring ridges together, a little at a time, "
+                        "until that part of the paper is a narrow pointed strip.\n"
+                        "5.  Don't press it hard flat yet." +
+                        ("\n\nThe two sides are mirror images: do one, then the other the same way." if len(ends) > 1 else ""))
+            else:
+                many = f" ({bodies.index(i) + 1} of {len(bodies)})" if len(bodies) > 1 else ""
+                title = f"Gather the body{many}"
+                text = (start + "Now the middle of the sheet. The tips you gathered stay folded.\n\n" + pinch +
+                        "4.  Work outwards from the edge of what is folded already, a ridge at a time, and let the finished tips swing along.")
+            if i == n - 1 and n > 1:
+                title = "Close the base: " + title[0].lower() + title[1:]
+                text += ("\n\nNow press the whole base flat, a little everywhere rather than hard in one place. "
+                         "If a spot resists, open it and look for a crease that points the wrong way.")
+            text += ("\n\nTo watch it closely, choose Very slow under the picture, or drag the bar back and forth." if i == 0 else "")
+            out.append(Step(title, text, "collapse", {"part": i}))
+        return out
+
+    def ready(self, part=None):
+        """Is there something to animate yet: this part, or (None) the whole closing?"""
+        return self._frames is not None if part is None else len(self.sim.done) > part
+
+    def part(self, i, stop=lambda: False):
+        """The simulated closing of part i: shapes, times, ok.  Works them out if need be."""
+        while len(self.sim.done) <= i:
+            if stop() or not self.sim.make(stop):
+                return None
+            self._note(len(self.sim.done) - 1)
+        return self.sim.done[i]
+
+    def _note(self, i):
+        """Say so in the step when the simulated paper didn't manage a part."""
+        step = next(s for s in self.steps if s.kind == "collapse" and s.data["part"] == i)
+        made = self.sim.done[i]
+        if not made["ok"]:
+            step.text += ("\n\nThe simulation couldn't close this part by itself, so there is no movement to show. The picture shows the "
+                          "creases to fold and the flat base they lead to. Take it slowly, a few creases at a time.")
+        elif i == len(self.sim.parts) - 1 and made["total"] < .93:
+            step.text += (f"\n\nThis one is tight: the simulated paper stopped {made['total'] * 100:.0f}% closed, so the picture shows it "
+                          "a little open. Press each tip flat by hand.")
 
     # -- steps
     def _steps(self):
@@ -292,33 +347,7 @@ class GridPlan(Plan):
         out.append(Step("Set the mountains and valleys", "All the creases exist now. Go over them so that each red line points up at you and each blue line points away. "
                         "Grid lines with no colour stay flat.\n\nCircles mark where the tips are.",
                         "sheet", {"grid": G, "numbers": True, "old": list(range(len(self.creases))), "tips": True}))
-        # gather the paper limb by limb: big limbs first, then what branches off them
-        seen = []
-        size = lambda k: -g.cells[k]
-        for k in sorted({min(self.group(k)) for k in range(len(t.limbs))},
-                        key=lambda k: (k not in self.model.core, not any(len(t.adj[n]) == 1 and n in self.model.on for n in (t.limbs[k].u, t.limbs[k].v)), order.get(k, 0), size(k))):
-            ks = self.group(k)
-            cells = {v for q, (r, spare) in enumerate(self.region) if r in ks and not spare for v in g.tris[q]}
-            half = [v for q, (r, spare) in enumerate(self.region) if r == k and not spare for v in g.tris[q]]
-            if not cells:
-                continue
-            lo, hi = np.min(half, 0), np.max(half, 0)
-            tipn = next((n for n in (t.limbs[k].u, t.limbs[k].v) if len(t.adj[n]) == 1), None)
-            where = (f"The coloured paper becomes {self.both_name(k)}. " if tipn is None else
-                     f"The coloured square from {lo[0]},{lo[1]} to {hi[0]},{hi[1]} becomes {self.both_name(k)}. ".replace("square", "paper" if hi[0] - lo[0] != hi[1] - lo[1] else "square"))
-            if tipn is not None:
-                p = tuple(int(q) for q in g.points[t.leaves.index(tipn)])
-                how = (f"Its tip is the point {p[0]},{p[1]}. Pinch the red lines that lead to the tip and push the blue lines between them down, "
-                       "like closing an umbrella. The paper gathers into a pointed strip.")
-            else:
-                how = "Its creases run side by side. Fold them back and forth like a fan, so the paper becomes a strip joining the limbs."
-            out.append(Step(f"Gather {self.both_name(k)}", where + how + "\n\nJust shape it and let it relax. Everything closes together in the next steps.",
-                            "limb", {"limbs": ks, "seen": list(seen)}))
-            seen += ks
-        out.append(Step("Close the model halfway", "Now gather all the limbs at once, starting from the middle of the sheet and working out. The sheet shrinks towards the figure.",
-                        "collapse", {"from": 0.0, "to": 0.6}))
-        out.append(Step("Close it completely", "Press the pleats together until every limb is a flat strip. "
-                        "If a place resists, open it a little and look for a crease that points the wrong way.", "collapse", {"from": 0.6, "to": 1.0}))
+        out += self._part_steps()
         rows = []
         for n in t.leaves:
             if "′" in self.letter[n]:

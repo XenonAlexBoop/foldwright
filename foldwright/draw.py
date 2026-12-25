@@ -300,7 +300,8 @@ def _inside(a, b, G):
 def length(plan, s):
     """How long a step's animation lasts, in seconds; 0 if it is a still picture."""
     if s.kind == "collapse":
-        return 0.0 if plan.loose else 7.0
+        i = s.data["part"]
+        return 6.0 if plan.ready(i) and (i is None or plan.sim.done[i]["ok"]) else 0.0
     if s.kind == "finish" and s.data.get("was"):
         return 1.8
     if s.kind == "sheet":
@@ -309,28 +310,43 @@ def length(plan, s):
     return 0.0
 
 
-def limb_step(p, rect, plan, data, u=1.0):
-    """Which paper becomes which limb."""
-    w, h = rect.width(), rect.height()
-    if w > 1.3 * h:
-        left = QRectF(rect.x(), rect.y(), w * .56, h)
-        right = QRectF(rect.x() + w * .57, rect.y() + h * .12, w * .43, h * .76)
-    else:                                               # printed page: figure under the sheet
-        left = QRectF(rect.x(), rect.y(), w, h * .7)
-        right = QRectF(rect.x() + w * .2, rect.y() + h * .7, w * .6, h * .3)
-    sheet(p, left, plan, {"grid": plan.G, "numbers": True}, u, limbs=set(data["limbs"]), seen=set(data["seen"]))
-    finished(p, right, plan, u=u, labels=False, mark=data["limbs"])
+def pattern_part(p, rect, plan, i, u=1.0):
+    """The open sheet with the creases of part i picked out; black ones are done already."""
+    mesh, parts, G = plan.sim.mesh, plan.sim.parts, plan.G
+    fr = Frame(rect, (0, 0), (G, G), 28 * u)
+    p.setPen(pen(INK, 1.6 * u))
+    p.setBrush(tint(PAPER["front"], .86))
+    p.drawPolygon(fr.poly([(0, 0), (G, 0), (G, G), (0, G)]))
+    now = parts[i]["creases"]
+    old = np.any([q["creases"] for q in parts[:i]], 0) if i else np.zeros(len(now), bool)
+    faint = QColor(INK)
+    faint.setAlphaF(.14)
+    for chosen in (~now & ~old, old, now):              # this step's creases on top
+        for k in np.flatnonzero(chosen & (np.array(mesh.sign) != 0)):
+            a, b = (mesh.verts[v] for v in mesh.hinges[k][:2])
+            if now[k]:
+                mv = "M" if mesh.sign[k] < 0 else "V"
+                p.setPen(pen(MOUNTAIN if mv == "M" else VALLEY, (2.6 if G <= 16 else 1.8) * u, mv))
+            else:
+                p.setPen(pen(INK if old[k] else faint, (1.3 if old[k] else 1.0) * u))
+            p.drawLine(fr(a), fr(b))
+    _numbers(p, fr, G, 1, u)
+    for j, n in enumerate(plan.tree.leaves):
+        _chip(p, fr(plan.g.points[j]), plan.letter[n], u, INK, WHITE)
 
 
-def target(p, rect, plan, u=1.0):
-    """What to close and what it should become, for sheets the simulation cannot close."""
+def part_step(p, rect, plan, i, u=1.0, t=1.0, spin=None):
+    """One part of the closing: which creases, and the paper as they close."""
     w, h = rect.width(), rect.height()
-    if w > 1.3 * h:
-        left, right = QRectF(rect.x(), rect.y(), w * .55, h), QRectF(rect.x() + w * .57, rect.y(), w * .43, h)
+    if w > 1.25 * h:
+        left, right = QRectF(rect.x(), rect.y(), w * .43, h), QRectF(rect.x() + w * .44, rect.y(), w * .56, h)
     else:
-        left, right = QRectF(rect.x(), rect.y(), w, h * .68), QRectF(rect.x(), rect.y() + h * .68, w, h * .32)
-    sheet(p, left, plan, {"grid": plan.G, "numbers": True, "old": list(range(len(plan.creases)))}, u)
-    finished(p, right, plan, u=u, labels=False, done=0, slim=0.0)
+        left, right = QRectF(rect.x(), rect.y(), w, h * .46), QRectF(rect.x(), rect.y() + h * .46, w, h * .54)
+    pattern_part(p, left, plan, i, u)
+    if plan.part(i)["ok"]:
+        solid(p, right, plan, t, spin or part_spin(plan, i), u, part=i)
+    else:
+        finished(p, right, plan, u=u, labels=False, done=0, slim=0.0)
 
 
 def square(p, rect, plan, u=1.0):
@@ -393,7 +409,53 @@ FAST = False                    # draw quickly while something moves
 LIGHT = np.array([-.42, .62, .66])
 
 
-def paper(p, rect, tris, face, u=1.0, margin=42.0, white=None, dim=(), lines=True, box=None, tally=None, layer=None):
+def _raster(P, T, lift, W, H):
+    """Depth and triangle seen at every pixel.  P: corners in pixels, T: with their depth."""
+    n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+    Z = np.full((H, W), -1e9)
+    I = np.full((H, W), -1, np.int32)
+    for k in np.flatnonzero(np.linalg.norm(n, axis=1) > 1e-9):
+        (x0, y0), (x1, y1), (x2, y2) = P[k]
+        det = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+        if abs(det) < 1e-6:
+            continue
+        i0, i1 = max(0, int(min(x0, x1, x2))), min(W, int(max(x0, x1, x2)) + 2)
+        j0, j1 = max(0, int(min(y0, y1, y2))), min(H, int(max(y0, y1, y2)) + 2)
+        if i0 >= i1 or j0 >= j1:
+            continue
+        x = np.arange(i0, i1) + .5 - x0
+        y = (np.arange(j0, j1) + .5 - y0)[:, None]
+        l1 = (x * (y2 - y0) - y * (x2 - x0)) / det
+        l2 = (y * (x1 - x0) - x * (y1 - y0)) / det
+        e = -1e-3
+        z = T[k, 0, 2] + l1 * (T[k, 1, 2] - T[k, 0, 2]) + l2 * (T[k, 2, 2] - T[k, 0, 2]) + lift[k]
+        win = (l1 >= e) & (l2 >= e) & (l1 + l2 <= 1 - e) & (z > Z[j0:j1, i0:i1])
+        Z[j0:j1, i0:i1][win] = z[win]
+        I[j0:j1, i0:i1][win] = k
+    return Z, I
+
+
+def _samples(Z, P, z, along, mountain, eps):
+    """Pixels of creases that nothing hides.  P: ends in pixels (n x 2 x 2), z: their depths, along: distance
+    along each line on the sheet at its ends, in grid squares, so that the dashes run on from piece to piece."""
+    H, W = Z.shape
+    count = np.linalg.norm(P[:, 1] - P[:, 0], axis=1).astype(int) * 2 + 2
+    k = np.repeat(np.arange(len(P)), count)
+    f = (np.arange(count.sum()) - np.repeat(np.cumsum(count) - count, count)) / np.repeat(count - 1, count)
+    xy = P[k, 0] + (P[k, 1] - P[k, 0]) * f[:, None]
+    depth = z[k, 0] + (z[k, 1] - z[k, 0]) * f
+    s = along[k, 0] + (along[k, 1] - along[k, 0]) * f
+    # mountains dash and dot, valleys dash, as on the flat pattern
+    on = np.where(mountain[k], ((s % .9) < .45) | ((s % .9 > .6) & (s % .9 < .72)), (s % .6) < .4)
+    x, y = xy[:, 0].astype(int), xy[:, 1].astype(int)
+    on &= (x >= 1) & (y >= 1) & (x < W - 1) & (y < H - 1)
+    k, x, y, depth = k[on], x[on], y[on], depth[on]
+    low = np.min([Z[y + dy, x + dx] for dy in (-1, 0, 1) for dx in (-1, 0, 1)], 0)
+    seen = depth >= low - eps
+    return k[seen], x[seen], y[seen]
+
+
+def paper(p, rect, tris, face, u=1.0, margin=42.0, white=None, dim=(), lines=True, box=None, tally=None, layer=None, creases=None):
     """Draw triangles as real paper with hidden surfaces removed.
 
     tris: (n, 3, 3) already turned towards the viewer, counter-clockwise on the front.
@@ -414,10 +476,10 @@ def paper(p, rect, tris, face, u=1.0, margin=42.0, white=None, dim=(), lines=Tru
     P = np.stack([(a.x() - rect.x()) * q + T[:, :, 0] * sx, (a.y() - rect.y()) * q + T[:, :, 1] * sy], 2)
     # only the part of the picture that holds paper
     pad = int(6 * q * u) + 3
-    x0, y0 = (max(0, int(v) - pad) for v in P.min((0, 1)))
-    W, H = max(2, min(W, int(P[:, :, 0].max()) + pad) - x0), max(2, min(H, int(P[:, :, 1].max()) + pad) - y0)
-    P = P - np.array([x0, y0])
-    part = QRectF(rect.x() + x0 / q, rect.y() + y0 / q, W / q, H / q)
+    x_off, y_off = (max(0, int(v) - pad) for v in P.min((0, 1)))
+    W, H = max(2, min(W, int(P[:, :, 0].max()) + pad) - x_off), max(2, min(H, int(P[:, :, 1].max()) + pad) - y_off)
+    P = P - np.array([x_off, y_off])
+    part = QRectF(rect.x() + x_off / q, rect.y() + y_off / q, W / q, H / q)
     n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
     size = np.linalg.norm(n, axis=1)
     n = n / (size[:, None] + 1e-12)
@@ -427,26 +489,7 @@ def paper(p, rect, tris, face, u=1.0, margin=42.0, white=None, dim=(), lines=Tru
     lift = face % 97 * span * 1e-10
     if layer is not None:                               # touching layers: the one really on top
         lift = lift + span * .012 * np.asarray(layer) * n[:, 2]
-    Z = np.full((H, W), -1e9)
-    I = np.full((H, W), -1, np.int32)
-    for k in np.flatnonzero(size > 1e-9):
-        (x0, y0), (x1, y1), (x2, y2) = P[k]
-        det = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
-        if abs(det) < 1e-6:
-            continue
-        i0, i1 = max(0, int(min(x0, x1, x2))), min(W, int(max(x0, x1, x2)) + 2)
-        j0, j1 = max(0, int(min(y0, y1, y2))), min(H, int(max(y0, y1, y2)) + 2)
-        if i0 >= i1 or j0 >= j1:
-            continue
-        x = np.arange(i0, i1) + .5 - x0
-        y = (np.arange(j0, j1) + .5 - y0)[:, None]
-        l1 = (x * (y2 - y0) - y * (x2 - x0)) / det
-        l2 = (y * (x1 - x0) - x * (y1 - y0)) / det
-        e = -1e-3
-        z = T[k, 0, 2] + l1 * (T[k, 1, 2] - T[k, 0, 2]) + l2 * (T[k, 2, 2] - T[k, 0, 2]) + lift[k]
-        win = (l1 >= e) & (l2 >= e) & (l1 + l2 <= 1 - e) & (z > Z[j0:j1, i0:i1])
-        Z[j0:j1, i0:i1][win] = z[win]
-        I[j0:j1, i0:i1][win] = k
+    Z, I = _raster(P, T, lift, W, H)
     if tally is not None:                               # how much of the picture shows the back of the paper
         seen = I[I >= 0]
         tally.append(float((n[seen, 2] < 0).mean()) if len(seen) else 0.0)
@@ -488,6 +531,17 @@ def paper(p, rect, tris, face, u=1.0, margin=42.0, white=None, dim=(), lines=Tru
             if m is not edge:
                 out = m & (I < 0)
                 img[out] = (70, 58, 40, 255)
+    if creases is not None:                             # (ends n x 2 x 3, distance along n x 2, mountain n)
+        E, along, mountain = creases
+        ends = np.stack([(a.x() - rect.x()) * q + E[:, :, 0] * sx - x_off, (a.y() - rect.y()) * q + E[:, :, 1] * sy - y_off], 2)
+        k, x, y = _samples(Z, ends, E[:, :, 2], along, mountain, .06)
+        r = max(1.0, 1.5 * q * u)
+        for dx in range(-int(r), int(r) + 1):
+            for dy in range(-int(r), int(r) + 1):
+                if dx * dx + dy * dy <= r * r + .5:
+                    for mv, colour in ((True, MOUNTAIN), (False, VALLEY)):
+                        m = mountain[k] == mv
+                        img[np.clip(y[m] + dy, 0, H - 1), np.clip(x[m] + dx, 0, W - 1)] = (*QColor(colour).getRgb()[:3], 255)
     buf = np.ascontiguousarray(img[:, :, [2, 1, 0, 3]].clip(0, 255).astype(np.uint8))
     im = QImage(buf.data, W, H, 4 * W, QImage.Format_ARGB32).copy()
     p.setRenderHint(QPainter.SmoothPixmapTransform)
@@ -517,15 +571,66 @@ def _labels(p, fr, rect, spots, u):
         _chip(p, spot, text, u, INK, WHITE)
 
 
-def solid(p, rect, plan, t, spin=(-0.5, 0.95), u=1.0, labels=True):
-    """The paper part-way through closing; t runs 0 (flat) to 1 (base)."""
-    mesh, times, shapes = plan.frames()
-    P = shapes[min(int(np.searchsorted(times, t - 1e-9)), len(shapes) - 1)]
+def _view(spin):
     yaw, pitch = spin
     Rz = np.array([[math.cos(yaw), -math.sin(yaw), 0], [math.sin(yaw), math.cos(yaw), 0], [0, 0, 1]])
     Rx = np.array([[1, 0, 0], [0, math.cos(pitch), math.sin(pitch)], [0, -math.sin(pitch), math.cos(pitch)]])
-    Q = (P - (P.max(0) + P.min(0)) / 2) @ Rz.T @ Rx.T       # x right, y up, z towards the viewer
-    fr = paper(p, rect, Q[np.array(mesh.tris)], mesh.face, u)
+    return Rz.T @ Rx.T                                  # x right, y up, z towards the viewer
+
+
+def _moment(times, shapes, t):
+    """The shape at time t, part way between two that the simulation went through."""
+    k = int(np.searchsorted(times, t))
+    if k <= 0 or k >= len(shapes):
+        return shapes[min(max(k, 0), len(shapes) - 1)]
+    f = (t - times[k - 1]) / max(1e-9, times[k] - times[k - 1])
+    return shapes[k - 1] + (shapes[k] - shapes[k - 1]) * f
+
+
+def _part_creases(plan, i, Q):
+    """The creases of part i where they are on the paper, for paper() to draw."""
+    mesh = plan.sim.mesh
+    k = np.flatnonzero(plan.sim.parts[i]["creases"])
+    ends = np.array([mesh.hinges[j][:2] for j in k])
+    a, b = mesh.flat[ends[:, 0]], mesh.flat[ends[:, 1]]
+    d = b - a
+    d = d / np.linalg.norm(d, axis=1)[:, None]
+    d[(d[:, 0] < -1e-9) | (np.abs(d[:, 0]) <= 1e-9) & (d[:, 1] < 0)] *= -1
+    return Q[ends], np.stack([(a * d).sum(1), (b * d).sum(1)], 1), np.array(mesh.sign)[k] < 0
+
+
+def part_spin(plan, i):
+    """The side from which most of part i's creases can be seen once they are closed."""
+    made = plan.sim.done[i]
+    if "spin" not in made:
+        mesh, best = plan.sim.mesh, None
+        final = made["shapes"][-1]
+        usual = (-0.5, 0.95)
+        for spin in (usual, (0.7, 0.95), (-2.1, 0.95), (2.4, 0.95), (-0.5, 0.35), (0.7, 0.35), (-0.5, 1.45), (2.4, 0.35)):
+            Q = (final - (final.max(0) + final.min(0)) / 2) @ _view(spin)
+            T = Q[np.array(mesh.tris)]
+            lo, hi = Q[:, :2].min(0), Q[:, :2].max(0)
+            k = 260 / max(1e-9, (hi - lo).max())
+            Z, I = _raster((T[:, :, :2] - lo) * k + 4, T, np.zeros(len(T)), 270, 270)
+            E, along, mountain = _part_creases(plan, i, Q)
+            seen = len(_samples(Z, (E[:, :, :2] - lo) * k + 4, E[:, :, 2], along, mountain, .06)[0])
+            score = seen + .03 * float((I >= 0).sum()) ** .5 * len(E)
+            if best is None or score > best[0] * (1.2 if best[1] == usual else 1.0):
+                best = (score, spin)
+        made["spin"] = best[1]
+    return made["spin"]
+
+
+def solid(p, rect, plan, t, spin=(-0.5, 0.95), u=1.0, labels=True, part=None):
+    """The paper while it closes; t runs from 0 to 1 over part `part`, or over the whole closing."""
+    if part is None:
+        mesh, times, shapes = plan.frames()
+    else:
+        made = plan.part(part)
+        mesh, times, shapes = plan.sim.mesh, made["times"], made["shapes"]
+    P = _moment(times, shapes, t)
+    Q = (P - (P.max(0) + P.min(0)) / 2) @ _view(spin)
+    fr = paper(p, rect, Q[np.array(mesh.tris)], mesh.face, u, creases=None if part is None else _part_creases(plan, part, Q))
     if labels:
         mid = Q[:, :2].mean(0)
         spots = []
@@ -603,14 +708,12 @@ def step(p, rect, plan, s, u=1.0, t=1.0, spin=None):
         folding(p, rect, plan, d, t, u) if t < 1 else sheet(p, rect, plan, d, u)
     elif s.kind == "square":
         square(p, rect, plan, u)
-    elif s.kind == "limb":
-        limb_step(p, rect, plan, d, u)
     elif s.kind == "layers":
         layers(p, rect, plan, d, u)
-    elif s.kind == "collapse" and plan.moving and plan.loose:
-        target(p, rect, plan, u)
+    elif s.kind == "collapse" and d["part"] is None:
+        solid(p, rect, plan, t, spin or (-0.5, 0.95), u)
     elif s.kind == "collapse":
-        solid(p, rect, plan, d["from"] + (d["to"] - d["from"]) * t, spin or (-0.5, 0.95), u)
+        part_step(p, rect, plan, d["part"], u, t, spin)
     elif s.kind == "finish":
         finished(p, rect, plan, spin or spin_of(plan, s), u, done=d.get("done"), mark=d.get("mark"), slim=d.get("slim", 2.0), was=d.get("was"), t=t)
 

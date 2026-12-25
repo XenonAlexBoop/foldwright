@@ -9,12 +9,15 @@ together, short ones first, middle first...) and the one that closes best is kep
 from __future__ import annotations
 
 import math
+import threading
 import time
 from collections import defaultdict
 
 import numpy as np
 from scipy.sparse import coo_matrix, identity
 from scipy.sparse.linalg import splu
+
+from . import stages
 
 
 def _cross2(a, b, c):
@@ -340,8 +343,12 @@ WAYS = [dict(lead=.6, by="short"), dict(), dict(stiff=.3), dict(lead=.6, by="rim
         dict(stiff=.1), dict(lead=1.5, by="rim", stiff=.3), dict(lead=.6, by="long")]
 
 
-def _close(mesh, contact, end, stiff=1.0, pull=0.0, lead=0.0, by="mid", halt=lambda: False):
-    """One attempt: (shapes, how far the creases closed: mean and worst, largest stretch)."""
+def _close(mesh, contact, end, stiff=1.0, pull=0.0, lead=0.0, by="mid", halt=lambda: False, part=None):
+    """One attempt: (shapes, how far the creases closed: mean and worst, largest stretch).
+
+    part: (shape, fold angles, angles to reach, how much each crease insists, steps) to carry on from a
+    half folded sheet and close only some creases; the result then ends with the new shape and angles.
+    """
     N = len(mesh.verts)
     flat = np.c_[mesh.flat - mesh.flat.mean(0), np.zeros(N)]
     B, H, s = np.array(mesh.bars), np.array(mesh.hinges), np.array(mesh.sign, float)
@@ -355,9 +362,18 @@ def _close(mesh, contact, end, stiff=1.0, pull=0.0, lead=0.0, by="mid", halt=lam
     rows = np.r_[np.repeat(np.arange(nb), 6), np.repeat(np.arange(nh), 12) + nb]
     cols = np.r_[dof(B).ravel(), dof(H).ravel()]
     X = flat.copy()
+    steps, press, relax = STEPS, PRESS, RELAX
+    if part is not None:
+        X, from_, aim, insist, steps, press = part
+        relax, pull = 0, 0.0
+        kh = np.sqrt(insist * long)
     z = end[:, 2]
-    X[:, 2] = .05 * (z - z.mean()) / max(1, np.ptp(z)) + np.random.default_rng(0).normal(0, 1e-3, N)
-    seen, eye, shapes = np.zeros(nh), identity(3 * N, format="csc"), [flat]
+    seen = np.zeros(nh)
+    if part is None:
+        X[:, 2] = .05 * (z - z.mean()) / max(1, np.ptp(z)) + np.random.default_rng(0).normal(0, 1e-3, N)
+    else:
+        seen = from_.copy()
+    eye, shapes = identity(3 * N, format="csc"), [flat if part is None else X]
 
     def state(X, want, goal, kh):
         d = X[B[:, 1]] - X[B[:, 0]]
@@ -371,13 +387,16 @@ def _close(mesh, contact, end, stiff=1.0, pull=0.0, lead=0.0, by="mid", halt=lam
         return e, r, d / L[:, None], th, grad, (q, w, n, y)
 
     firm = kh
-    for step in range(1, STEPS + PRESS + RELAX + 1):
+    for step in range(1, steps + press + relax + 1):
         if halt():
             break
-        t = min(1, step / STEPS)
-        want = s * np.pi * np.clip(t * (1 + lead) - lead * late, 0, 1)
-        goal = flat * (1 - t) + end * t
-        kh = firm * 1.12 ** (max(0, step - STEPS) if step <= STEPS + PRESS else 0)
+        t = min(1, step / steps)
+        if part is None:
+            want = s * np.pi * np.clip(t * (1 + lead) - lead * late, 0, 1)
+            goal = flat * (1 - t) + end * t
+        else:
+            want, goal = from_ * (1 - t) + aim * t, X
+        kh = firm * 1.12 ** (max(0, step - steps) if step <= steps + press else 0)
         contact.near(X, GAP + 2 * REACH)
         X0, now = X, state(X, want, goal, kh)
         for _ in range(12):
@@ -413,9 +432,11 @@ def _close(mesh, contact, end, stiff=1.0, pull=0.0, lead=0.0, by="mid", halt=lam
             if ok and e - now[0] < 1e-4 * max(e, 1e-3):
                 break
         shapes.append(X)
-    done = step == STEPS + PRESS + RELAX
+    done = step == steps + press + relax
     shut = (s * seen)[s != 0] / np.pi
     strain = float(np.abs(np.linalg.norm(X[B[:, 1]] - X[B[:, 0]], axis=1) / L0 - 1).max())
+    if part is not None:
+        return shapes, strain, done, X, seen
     return shapes, float(shut.mean()), float(shut.min()), strain, done
 
 
@@ -427,6 +448,78 @@ def base_shape(g, mesh):
         t = d / (int(g.cells[k]))
         out.append([*(g.node_xy[p] * (1 - t) + g.node_xy[q] * t), float(g.z[v])])
     return np.array(out)
+
+
+# ways of closing one part: (steps, press, how much closing creases insist, and the others)
+TRIES = [(40, 6, .6, .02), (40, 0, .6, .02), (60, 6, 1.5, .02), (40, 6, .6, .004), (30, 6, 1.0, .08), (40, 2, 3.0, .01)]
+
+
+_ONE = threading.Lock()         # the window and the background thread may both ask for the next part
+
+
+class Parts:
+    """The closing of a sheet part by part.  Each part carries on from where the one before stopped."""
+
+    def __init__(self, g):
+        try:
+            self.mesh = Mesh(g)
+        except ValueError:                              # a facet with a hole in it
+            self.mesh = Mesh(g, False)
+        mesh = self.mesh
+        self.parts = stages.split(g, mesh)
+        self.contact, self.end = None, base_shape(g, mesh)
+        self.end -= self.end.mean(0)
+        N = len(mesh.verts)
+        self.flat = np.c_[mesh.flat - mesh.flat.mean(0), np.zeros(N)]
+        rise = self.end[:, 2] - self.end[:, 2].mean()
+        self.X = self.flat.copy()
+        self.X[:, 2] = .05 * rise / max(1, np.ptp(self.end[:, 2])) + np.random.default_rng(0).normal(0, 1e-3, N)
+        self.seen = np.zeros(len(mesh.hinges))
+        self.on = np.zeros(len(mesh.hinges), bool)
+        self.done = []                                  # per part made: dict(shapes, shut, strain, ok)
+
+    def make(self, stop=lambda: False, patience=18.0):
+        """Simulate the next part.  False if it was interrupted, and is still to be made."""
+        with _ONE:
+            return len(self.done) == len(self.parts) or self._make(stop, patience)
+
+    def _make(self, stop, patience):
+        mesh, i = self.mesh, len(self.done)
+        if self.contact is None:
+            self.contact = _Contact(mesh)
+        sign = np.array(mesh.sign, float)
+        new = self.parts[i]["creases"]
+        on = self.on | new
+        last = i == len(self.parts) - 1
+        aim = np.where(on, sign * np.pi, 0.0)
+        start, best = time.time(), None
+        # once a sheet has refused one part, trying hard for the later ones only keeps people waiting
+        for steps, press, hold, give in TRIES[:1 if any(not d["ok"] for d in self.done) else None]:
+            # creases still to come give way; those inside a facet keep it flat
+            insist = np.where(sign == 0, 1.0, np.where(on, hold * (2.5 if last else 1), give))
+            limit = min(start + patience, time.time() + (patience if best is None else patience / 3))
+            got = _close(mesh, self.contact, self.end, halt=lambda: stop() or time.time() > limit,
+                         part=(self.X, self.seen, aim, insist, steps * 3 // 2 if last else steps, press * 3 if last else press))
+            if stop():
+                return False
+            closed = (sign * got[4])[new].mean() / np.pi
+            score = closed - max(0, got[1] - .15)
+            if best is None or got[2] and score > best[0]:
+                best = (score, got)
+            if got[2] and closed > .85 and got[1] < .3 or time.time() - start > patience:
+                break
+        shapes, strain, done, X, seen = best[1]
+        shut = float((sign * seen)[new].mean() / np.pi)
+        ok = shut > .65 and strain < .45
+        shapes = [self.flat] + shapes[1:] if i == 0 else shapes
+        for k in range(1, len(shapes)):                 # keep the view steady
+            shapes[k] = _turn(shapes[k], shapes[k - 1])
+        if ok:                                          # a part that failed is not carried into the next
+            self.X, self.seen, self.on = shapes[-1], seen, on
+        times, shapes = _even(shapes, 90)
+        self.done.append(dict(shapes=shapes, times=times, shut=shut, strain=strain, ok=ok,
+                              total=float((sign * self.seen)[sign != 0].mean() / np.pi)))
+        return True
 
 
 def fold(g, patience=40.0, stop=lambda: False):

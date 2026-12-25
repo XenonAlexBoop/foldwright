@@ -275,21 +275,29 @@ class Worker(QThread):
         """plans: options that are known already and only need their animations."""
         super().__init__(parent)
         self.job, self.plans, self.halt = job, plans, False
+        self.wanted, self.waiting = None, False         # the option being looked at; is its animation waited for?
 
     def run(self):
         try:
             plans = self.plans or find_plans(self.job, self.progress.emit, self.ready.emit)
             self.settled.emit()
-            for plan in plans:                          # the options can be looked at while their animations are made
-                if plan.model and not self.halt:
-                    plan.frames(lambda: self.halt)
-                    self.moved.emit(plan)
+            self._animate([p for p in plans if p.model])
         except engine.FigureError as e:
             self.failed.emit(str(e))
         except Exception:                               # keep the window alive and show something useful
             store.log(traceback.format_exc())
             traceback.print_exc()
             self.failed.emit("Something went wrong while working this out. Try changing the drawing a little.")
+
+    def _animate(self, left):
+        """The options can be looked at while their animations are made: the one being looked at first."""
+        while left and not self.halt:
+            plan = self.wanted if self.wanted in left else left[0]
+            # somebody waiting for another option's animation: put this one aside and make that one
+            plan.frames(lambda: self.halt or self.waiting and self.wanted is not plan and self.wanted in left)
+            if plan.moving:
+                left.remove(plan)
+                self.moved.emit(plan)
 
 
 class Improver(QThread):

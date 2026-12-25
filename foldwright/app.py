@@ -1083,6 +1083,15 @@ class Window(QMainWindow):
         self._settled()
         self._animate()
 
+    def _attend(self):
+        """Tell whoever makes the animations which one is being looked at, or waited for."""
+        plan, waiting = self.plan, self.pages.currentIndex() == 2
+        if self.worker is None and waiting and plan is not None and plan.model and not plan.moving:
+            self.worker = self._worker(None, [plan])    # even while an easier version is being looked for
+            self.worker.start()
+        if self.worker is not None:
+            self.worker.wanted, self.worker.waiting = plan, waiting
+
     def _animate(self):
         """Make the animations that are still missing, the chosen option first."""
         left = sorted((p for p in self.plans if p.model and not p.moving), key=lambda p: p is not self.plan)
@@ -1171,6 +1180,7 @@ class Window(QMainWindow):
 
     def pick(self, k):
         self.plan = self.plans[k]
+        self._attend()
         base = self.plan.model is not None
         for i in (1, 2):
             self.view_group.button(i).setVisible(base)
@@ -1357,6 +1367,7 @@ class Window(QMainWindow):
         else:
             self.tabs.button(k).setChecked(True)
         self.pages.setCurrentIndex(k)
+        self._attend()
         if k == 2:
             self.show_step(self.index)
         elif k == 0:

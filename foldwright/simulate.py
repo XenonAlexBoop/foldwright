@@ -229,48 +229,108 @@ def _between_edges(a, b, c, d):
 
 
 class _Contact:
-    """Keeps layers apart."""
+    """Keeps layers apart.
+
+    Most of a simulation's time is spent here, so who can meet whom is worked out as whole tables
+    (every corner against every triangle, every edge against every edge) instead of pair by pair.
+    """
 
     def __init__(self, mesh):
         T, E, N = np.array(mesh.tris), np.array(mesh.bars), len(mesh.verts)
-        v, t = (q.ravel() for q in np.meshgrid(np.arange(N), np.arange(len(T)), indexing="ij"))
-        self.corner = np.c_[v, T[t]][(T[t] != v[:, None]).all(1)]
-        i, j = np.triu_indices(len(E), 1)
-        self.edges = np.c_[E[i], E[j]][(E[i][:, :, None] != E[j][:, None, :]).all((1, 2))]
-        t, e = (q.ravel() for q in np.meshgrid(np.arange(len(T)), np.arange(len(E)), indexing="ij"))
-        self.pierce = np.c_[E[e], T[t]][(T[t][:, :, None] != E[e][:, None, :]).all((1, 2))]
+        self.T, self.E = T, E
+        shared = lambda A, B: (A[:, None, :, None] == B[None, :, None, :]).any((2, 3))    # have a vertex in common?
+        self.ct = ~shared(np.arange(N)[:, None], T)
+        self.ee = np.triu(~shared(E, E), 1)
+        self.te = ~shared(T, E)
+        t, e = self.te.nonzero()
+        self.pierce = np.c_[E[e], T[t]]                 # every edge that could ever pass through a triangle
 
     def near(self, X, r):
         """Remember only the pairs that could meet before the next call."""
-        def cull(Q, k):
-            lo, hi = X[Q[:, :k]], X[Q[:, k:]]
-            return Q[np.all((lo.min(1) - r < hi.max(1)) & (hi.min(1) - r < lo.max(1)), axis=1)]
-        self.c, self.e, self.p = cull(self.corner, 1), cull(self.edges, 2), cull(self.pierce, 2)
+        def box(Q):                                     # corners of the boxes, one row per axis
+            P = X[Q].transpose(1, 2, 0)
+            lo, hi = P[0], P[0]
+            for q in P[1:]:
+                lo, hi = np.minimum(lo, q), np.maximum(hi, q)
+            return lo, hi
+
+        def meets(a, b, possible):
+            m = possible
+            for k in range(3):
+                m = m & (a[0][k][:, None] - r < b[1][k][None, :]) & (b[0][k][None, :] - r < a[1][k][:, None])
+            return np.divmod(np.flatnonzero(m), m.shape[1])
+
+        T, E = self.T, self.E
+        point, tri, edge = (X.T, X.T), box(T), box(E)
+        v, t = meets(point, tri, self.ct)
+        self.c = np.column_stack([v, T.take(t, 0)])
+        i, j = meets(edge, edge, self.ee)
+        self.e = np.column_stack([E.take(i, 0), E.take(j, 0)])
+        t, e = meets(tri, edge, self.te)
+        ends = E.take(e, 0)
+        self.p = np.column_stack([ends, T.take(t, 0)])
+        self.at = t, ends[:, 0] * len(T) + t, ends[:, 1] * len(T) + t
+        self.t = np.unique(t)
 
     def pairs(self, X):
         """(corners, weights, direction, distance) of all pairs closer than GAP."""
-        P, R = X[self.c], X[self.e]
+        # Nothing is closer to a triangle than to its plane, nor two edges than the planes they span.
+        # That rules out most pairs at a fraction of the price of finding their closest points.
+        def cross(u, v):
+            return np.column_stack([u[:, 1] * v[:, 2] - u[:, 2] * v[:, 1], u[:, 2] * v[:, 0] - u[:, 0] * v[:, 2],
+                                    u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]])
+
+        def maybe(Q, to, n):
+            d = (to * n).sum(1)
+            return Q.take(np.flatnonzero(d * d <= GAP * GAP * (n * n).sum(1)), 0)
+
+        p, a, b, c = (X.take(self.c[:, k], 0) for k in range(4))
+        C = maybe(self.c, p - a, cross(b - a, c - a))
+        a, b, c, d = (X.take(self.e[:, k], 0) for k in range(4))
+        E = maybe(self.e, a - c, cross(b - a, d - c))
+        P, R = X.take(C, 0), X.take(E, 0)
         w1 = np.c_[np.ones(len(P)), -_on_triangle(P[:, 0], P[:, 1], P[:, 2], P[:, 3])]
         s, t = _between_edges(R[:, 0], R[:, 1], R[:, 2], R[:, 3])
-        q, w = np.r_[self.c, self.e], np.r_[w1, np.c_[1 - s, s, t - 1, -t]]
+        q, w = np.r_[C, E], np.r_[w1, np.c_[1 - s, s, t - 1, -t]]
         d = (X[q] * w[:, :, None]).sum(1)
         L = np.linalg.norm(d, axis=1)
         k = L < GAP
         return q[k], w[k], d[k] / np.maximum(L[k], 1e-9)[:, None], np.maximum(L[k], 1e-6)
 
     def crossing(self, X, Q=None):
-        """Does an edge pass through a triangle?"""
-        Q = self.p if Q is None else Q
-        a, b, p, q, r = X[Q].transpose(1, 0, 2)
-        n = np.cross(q - p, r - p)
-        da, db = ((a - p) * n).sum(1), ((b - p) * n).sum(1)
-        m = da * db < 0
-        if not m.any():
-            return False
-        a, b, p, q, r, n, da, db = (x[m] for x in (a, b, p, q, r, n, da, db))
+        """Does an edge pass through a triangle?  Q: the pairs to check, if not the remembered ones."""
+        if Q is None:
+            # first which side of each triangle's plane every vertex is on, as one table
+            p0, p1, p2 = (X.take(self.T[:, k], 0) for k in range(3))
+            u, w = p1 - p0, p2 - p0
+            n = np.column_stack([u[:, 1] * w[:, 2] - u[:, 2] * w[:, 1], u[:, 2] * w[:, 0] - u[:, 0] * w[:, 2],
+                                 u[:, 0] * w[:, 1] - u[:, 1] * w[:, 0]])
+            side = (X @ n.T - (p0 * n).sum(1)).ravel()
+            t, ia, ib = self.at
+            m = np.flatnonzero(side.take(ia) * side.take(ib) < 0)
+            if not len(m):
+                return False
+            Q, n, da, db = self.p.take(m, 0), n.take(t.take(m), 0), side.take(ia.take(m)), side.take(ib.take(m))
+            a, b, p, q, r = (X.take(Q[:, k], 0) for k in range(5))
+        else:
+            a, b, p, q, r = X[Q].transpose(1, 0, 2)
+            n = np.cross(q - p, r - p)
+            da, db = ((a - p) * n).sum(1), ((b - p) * n).sum(1)
+            m = da * db < 0
+            if not m.any():
+                return False
+            a, b, p, q, r, n, da, db = (x[m] for x in (a, b, p, q, r, n, da, db))
         x = a + (b - a) * (da / (da - db))[:, None]
-        left = lambda u, v: (np.cross(v - u, x - u) * n).sum(1) > 0
-        return bool((left(p, q) & left(q, r) & left(r, p)).any())
+        tri = [p, q, r]
+        for k in range(3):                              # the edge must go through inside all three sides
+            d, y = tri[(k + 1) % 3] - tri[k], x - tri[k]
+            keep = np.flatnonzero((d[:, 1] * y[:, 2] - d[:, 2] * y[:, 1]) * n[:, 0] + (d[:, 2] * y[:, 0] - d[:, 0] * y[:, 2]) * n[:, 1]
+                                  + (d[:, 0] * y[:, 1] - d[:, 1] * y[:, 0]) * n[:, 2] > 0)
+            if not len(keep):
+                return False
+            x, n = x.take(keep, 0), n.take(keep, 0)
+            tri = [z.take(keep, 0) for z in tri]
+        return True
 
 
 GAP, PUSH, REACH = .12, .02, .25        # layers stay this far apart (in squares), how hard, longest move
@@ -329,7 +389,8 @@ def _close(mesh, contact, end, stiff=1.0, pull=0.0, lead=0.0, by="mid", halt=lam
             C, at = (w[:, :, None] * n[:, None, :]).reshape(len(q), 12), dof(q).ravel()
             D = coo_matrix(((C * np.sqrt(b2)[:, None]).ravel(), (np.repeat(np.arange(len(q)), 12), at)), shape=(len(q), 3 * N)).tocsc()
             G = J.T @ r + np.bincount(at, (C * b1[:, None]).ravel(), 3 * N) + pull * (X - goal).ravel()
-            dx = splu((J.T @ J + D.T @ D + (.02 + pull) * eye).tocsc()).solve(-G).reshape(N, 3)
+            dx = splu((J.T @ J + D.T @ D + (.02 + pull) * eye).tocsc(), permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0,
+                      options=dict(SymmetricMode=True)).solve(-G).reshape(N, 3)
             a, ok = min(1, REACH / max(np.linalg.norm(dx, axis=1).max(), 1e-9)), False
             for _ in range(12):
                 Y = X + a * dx
@@ -386,7 +447,13 @@ def fold(g, patience=40.0, stop=lambda: False):
         score = got[1] + .3 * got[2] - .7 * max(0, got[3] - .1)
         if got[4] and (best is None or score > best[0]):
             best = (score, got)
-        if best and best[1][1] > .95 and best[1][2] > .7 and best[1][3] < .2 or time.time() > start + patience or stop():
+        # Stop at a clean fold, and don't keep somebody waiting for a slightly better one than a good one.
+        spent = time.time() - start
+        if best:
+            shut, worst, strain = best[1][1:4]
+            if shut > .95 and worst > .7 and strain < .2 or shut > .93 and spent > 6 or shut > .9 and spent > 15:
+                break
+        if spent > patience or stop():
             break
     if best is None:
         best = (0, got)

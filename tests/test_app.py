@@ -12,6 +12,7 @@ from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QDialog, QFileDialog, QInputDialog, QMessageBox  # noqa: E402
 
+from foldwright import views
 from foldwright import library, store  # noqa: E402
 from foldwright.app import HOME, Window, make_app  # noqa: E402
 
@@ -234,6 +235,37 @@ answer[0] = QMessageBox.Discard
 check(w.open_path(str(tmp / "Caine.foldwright")) and w.name == "Caine", "an older file is named after itself")
 check([library.file_name(n) for n in ("CON", "a/b\\c", "  ..  ", "Șarpe. ")] == ["CON_", "abc", "", "Șarpe"], "names become safe file names")
 w.close()
+
+# animations: the option being waited for is made first, even if another one was already being worked on
+class Slow:
+    def __init__(self):
+        self.moving = False
+
+    def frames(self, stop):
+        if not stop():
+            made.append(self)
+            self.moving = True
+
+
+made, a, b, c = [], Slow(), Slow(), Slow()
+worker = views.Worker(None, plans=[a, b, c])
+worker.wanted = b
+a.model = b.model = c.model = True
+worker._animate([a, b, c])
+check(made == [b, a, c], "the chosen option is animated first")
+made, a.moving, b.moving, c.moving = [], False, False, False
+
+
+def once(stop):                                         # the reader moves on to c while a is being made
+    a.frames = lambda s: Slow.frames(a, s)
+    worker.wanted, worker.waiting = c, True
+    Slow.frames(a, stop)
+
+
+worker.wanted, worker.waiting = a, False
+a.frames = once
+worker._animate([a, b, c])
+check(made == [c, a, b], "an option that is waited for goes ahead of one in the making")
 
 print("failures:", check.bad)
 sys.exit(1 if check.bad else 0)

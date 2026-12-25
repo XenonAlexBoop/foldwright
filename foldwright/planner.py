@@ -296,3 +296,42 @@ def find_plans(job, progress=None, found=None):
     if not plans:
         raise problem or engine.FigureError("I couldn't fit that figure on the grid. Try fewer limbs, or make the shortest ones longer.")
     return plans
+
+
+def beginner_plan(job, say=lambda text: None, stop=lambda: False):
+    """The same drawing made easy: big squares and only the longest limb ends, or None if even that won't fit."""
+    say("Looking for a simpler shape with fewer folds…")
+    flip = job["figure"].flip if job["mode"] == "stick" else ()
+    source = read_drawing(job)
+    for finest in (8, 16):
+        best = None
+        for tips in (6, 5, 4, 3):
+            if stop():
+                return None
+            _, trees, M, _ = tree_levels(source, job.get("symmetric", True), finest, tips, job.get("line"))[0]
+            for t in trees():                           # if that many don't fit, the next simpler figure
+                if stop():
+                    return None
+                axes = {"diagonal": ("diagonal",), "book": ("book",)}.get(job.get("axis"), ("diagonal", "book")) if t.symmetry else (None,)
+                made = []
+                for axis in axes:
+                    try:
+                        plan = one_plan(job, t, M, axis, "For beginners", False, flip)
+                    except engine.FigureError:
+                        continue
+                    if plan:
+                        made.append(plan)
+                if made:
+                    plan = min(made, key=lambda p: (len(p.creases), p.score))
+                    if best is None or len(plan.creases) < len(best.creases):
+                        best = plan
+                    break
+            if best is not None and len(best.creases) <= 60:        # easy enough: keep as many limbs as this has
+                break
+        if best is not None:
+            drawn = len(grow_tree(source, source[1], (), job.get("symmetric", True), job.get("line")).leaves)
+            kept = len(best.tree.leaves)
+            best.why = ("Made for a first try: big squares. " + (
+                f"Keeps {kept} of your {drawn} limb ends; the smallest parts are left out." if kept < drawn else "Every limb end you drew."))
+            return best
+    return None

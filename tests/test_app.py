@@ -198,7 +198,8 @@ answer[0] = QMessageBox.Close
 w._next()
 folder = library_folder / "Rex the 1st"
 made = sorted(p.name for p in folder.iterdir())
-check(made == sorted(["Rex the 1st.foldwright", "Rex the 1st.fold", "Rex the 1st template.pdf", "Rex the 1st tutorial.pdf"]), f"writes the four files {made}")
+check(made == sorted(["Rex the 1st.foldwright", "Rex the 1st.fold", "Rex the 1st template.pdf",
+                      "Rex the 1st template by steps.pdf", "Rex the 1st tutorial.pdf"]), f"writes the five files {made}")
 check(not w.unsaved() and w.path == str(folder / "Rex the 1st.foldwright") and w.keep.settings["library"] == str(library_folder),
       "remembers where it went")
 asked.clear()

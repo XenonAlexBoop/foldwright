@@ -704,8 +704,94 @@ def save_tutorial(path, plan, name=""):
         p.end()
 
 
-def save_template(path, plan):
-    """Crease pattern at true size.  Returns the page size in mm."""
+STEP_TINTS = ("#ffe3a3", "#cdeacb", "#cfe2f7", "#f7d3da", "#e3d6f5", "#ccecec", "#f5dcc4", "#e4e8b8")
+
+
+def step_areas(plan):
+    """[(tutorial step, the triangles of the sheet that belong to it)] for every connected area."""
+    mesh = plan.sim.mesh
+    part = {}
+    for s in plan.steps:
+        if s.kind == "collapse":
+            for h in np.flatnonzero(plan.sim.parts[s.data["part"]]["creases"]):
+                if mesh.sign[h]:
+                    part[frozenset(mesh.hinges[h][:2])] = s.data["part"]
+    sides = [[frozenset((t[q], t[(q + 1) % 3])) for q in range(3)] for t in (tuple(int(v) for v in t) for t in mesh.tris)]
+    beside = {}
+    for k, edges in enumerate(sides):
+        for e in edges:
+            beside.setdefault(e, []).append(k)
+    owner = {}
+    for k, edges in enumerate(sides):
+        got = [part[e] for e in edges if e in part]
+        if got:
+            owner[k] = max(sorted(set(got)), key=got.count)
+    left = True
+    while left:                                             # the rest goes with a neighbour
+        left = False
+        for k, edges in enumerate(sides):
+            if k not in owner:
+                near = [owner[j] for e in edges for j in beside[e] if j in owner]
+                if near:
+                    owner[k], left = near[0], True
+    number = {s.data["part"]: n for n, s in enumerate(plan.steps, 1) if s.kind == "collapse"}
+    out, seen = [], set()
+    for k in sorted(owner):
+        if k in seen:
+            continue
+        area, todo = [], [k]
+        seen.add(k)
+        while todo:
+            a = todo.pop()
+            area.append(a)
+            for e in sides[a]:
+                for j in beside[e]:
+                    if j not in seen and owner.get(j) == owner[k]:
+                        seen.add(j)
+                        todo.append(j)
+        out.append((number[owner[k]], area))
+    return out
+
+
+def _tint_steps(p, fr, plan):
+    mesh = plan.sim.mesh
+    first = min(n for n, _ in step_areas(plan))
+    p.setPen(Qt.NoPen)
+    for n, area in step_areas(plan):
+        p.setBrush(QColor(STEP_TINTS[(n - first) % len(STEP_TINTS)]))
+        path = QPainterPath()
+        path.setFillRule(Qt.WindingFill)
+        for k in area:
+            P = [fr(mesh.verts[v]) for v in mesh.tris[k]]
+            path.addPolygon(QPolygonF(P + P[:1]))
+        p.drawPath(path)
+
+
+def _step_numbers(p, fr, plan, mm):
+    """One number in every area, in the middle of it as nearly as the lines allow."""
+    mesh = plan.sim.mesh
+    V = np.asarray(mesh.verts, float)
+    for n, area in step_areas(plan):
+        T = V[np.array([mesh.tris[k] for k in area])]
+        u, v = T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]
+        size = np.abs(u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]) / 2
+        if size.sum() < 1.5:                                # a sliver: its colour says enough
+            continue
+        mid = T.mean(1)
+        centre = (mid * size[:, None]).sum(0) / size.sum()
+        big = np.flatnonzero(size > .5 * size.max())
+        at = fr(mid[big[np.linalg.norm(mid[big] - centre, axis=1).argmin()]])
+        radius = 3.4 * mm
+        p.setPen(pen(INK, .3 * mm))
+        p.setBrush(WHITE)
+        p.drawEllipse(at, radius, radius)
+        font(p, 3.6 * mm, True)
+        p.drawText(QRectF(at.x() - radius, at.y() - radius, 2 * radius, 2 * radius), Qt.AlignCenter, str(n))
+
+
+def save_template(path, plan, numbers=False):
+    """Crease pattern at true size.  numbers: colour and number the areas each step of the closing folds.
+    Returns the page size in mm."""
     W, H = plan.paper_cm[0] * 10, plan.paper_cm[1] * 10
     page = (210, 297) if W <= 200 and H <= 275 else (W + 20, H + 30)
     w = _pdf(path, page)
@@ -718,6 +804,8 @@ def save_template(path, plan):
         x0, y0 = (page[0] - W) / 2 * mm, 8 * mm
         G = plan.G
         fr = Frame(QRectF(x0, y0, W * mm, H * mm), (0, 0), (G, G))
+        if numbers:
+            _tint_steps(p, fr, plan)
         p.setPen(pen(LINE, .12 * mm))
         for q in range(1, G):
             p.drawLine(fr((q, 0)), fr((q, G)))
@@ -726,11 +814,14 @@ def save_template(path, plan):
         p.setBrush(Qt.NoBrush)
         p.drawPolygon(fr.poly([(0, 0), (G, 0), (G, G), (0, G)]))
         _creases(p, fr, plan, range(len(plan.creases)), .28 * mm)
+        if numbers:
+            _step_numbers(p, fr, plan, mm)
         p.setPen(INK)
         font(p, 3 * mm)
         p.drawText(QRectF(x0, y0 + (H + 2) * mm, W * mm, 12 * mm), Qt.TextWordWrap,
                    f"Print at 100% (not “fit to page”). The outer square must measure {plan.paper_cm[0]:g} × {plan.paper_cm[1]:g} cm. "
-                   "Red dash-dot: mountain. Blue dashed: valley. Grey grid lines stay flat.")
+                   "Red dash-dot: mountain. Blue dashed: valley. Grey grid lines stay flat."
+                   + (" Each colour is one step of closing the base; the number is that step in the tutorial." if numbers else ""))
     finally:
         p.end()
     return page

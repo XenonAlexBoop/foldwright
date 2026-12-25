@@ -128,7 +128,6 @@ class GridPlan(Plan):
         self._shapes, self._frames = {}, None
         pts = self.shape()[0].reshape(-1, 3)
         self.size = float(max(np.ptp(pts[:, 0]), np.ptp(pts[:, 1]))) * self.cell
-        self.advice = 5 * math.ceil(self.G * 1.1 / 5)
         where = {"diagonal": "corner to corner", "book": "edge to edge", None: "none"}[self.axis]
         self.title = level
         self.axis_name = where
@@ -136,7 +135,9 @@ class GridPlan(Plan):
             f"Leaves out {len(t.dropped)} small tips." if t.dropped else "Every limb you drew."
             if self.match > .7 else "Every limb you drew, some longer or shorter than drawn.")
         hard = {8: "Easy", 16: "Medium", 32: "Hard"}[self.G]
-        self.stats = [f"{self.G} × {self.G} grid", f"{len(self.creases)} creases", f"lengths {self.match * 100:.0f}%, thickness {self.stout * 100:.0f}% as drawn",
+        if len(self.creases) > 260:
+            hard = "Hard"
+        self.stats = [f"{self.G} × {self.G} grid", self.time_needed(), f"{len(self.creases)} creases", f"lengths {self.match * 100:.0f}%, thickness {self.stout * 100:.0f}% as drawn",
                       f"figure {self.size:.0f} cm", hard]
         self.steps = self._steps()
 
@@ -147,6 +148,19 @@ class GridPlan(Plan):
     def pose(self):
         """How far the finished figure is shaped: standing, if it has legs for it."""
         return 3.0 if self.model.legs else 2.0
+
+    def time_needed(self):
+        """A rough idea of how long a first try takes: the grid, the diagonals, closing and shaping."""
+        minutes = (2 * (self.G - 1) * .35 + len(self.diagonals) * .4 + len(self.creases) * .15 + len(self.tree.leaves) * 3)
+        for top, words in ((25, "about 20 min"), (45, "30–45 min"), (80, "about 1 hour"), (150, "1–2 hours"), (250, "2–4 hours")):
+            if minutes <= top:
+                return words
+        return "half a day"
+
+    @property
+    def comfortable(self):
+        """The side of a sheet, in cm, whose squares are easy to handle."""
+        return 5 * math.ceil(self.G * 1.5 / 5)
 
     @property
     def moving(self):
@@ -286,9 +300,11 @@ class GridPlan(Plan):
     # -- steps
     def _steps(self):
         g, t, G = self.g, self.tree, self.G
+        difficulty = self.stats[-1]
         out = [Step("What you are going to fold",
-                    f"Use a square of {self.paper_cm[0]:g} cm. "
-                    + (f"A square of about {self.advice} cm is more comfortable for this grid. " if self.cell < 1 else "")
+                    f"Difficulty: {difficulty}. A first try takes {self.time_needed()}, roughly.\n"
+                    f"Paper: yours is a square of {self.paper_cm[0]:g} cm. "
+                    + (f"{self.comfortable} cm or more is comfortable for this grid.\n\n" if self.paper_cm[0] < self.comfortable else "That is a comfortable size.\n\n")
                     + ("Both sides are the same colour, so either can face up. " if self.one_colour else
                        "Start with the front colour facing you. It ends up on the outside. ")
                     + "\n\nThere is nothing to measure. First you fold a grid by bringing edges onto creases. Every later crease is part of that "

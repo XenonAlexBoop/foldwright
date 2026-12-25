@@ -10,15 +10,18 @@ import math
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPolygonF
+from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
 
 from . import draw
 from .draw import INK, MOUNTAIN, PAPER, VALLEY, WHITE, font, pen
+from .simulate import _pieces
 from .tutorial import join
 
 TILT = .62                      # how far from straight above the table is first seen, in radians
 STEEPEST = 1.1
 SUN = np.array([-.45, .35, .82])
+LINES = True                    # the red and blue dashes on the paper
+FINGERS = False                 # two fingers pinching the ridges
 TURNS = .14                     # the part of the animation in which the sheet is turned for the next fold
 MOVES = (.24, .9)               # and the part in which the paper moves
 
@@ -150,6 +153,8 @@ def _paper(p, rect, plan, made, X, cam, q):
     hinges = np.array(mesh.hinges)
     sign = np.array(mesh.sign)
     act, before = made["act"], made["before"]
+    if not LINES:                                                       # then these creases look like any other
+        act = np.zeros_like(act)
     a, b = S[hinges[:, 0]], S[hinges[:, 1]]
     bent = _bend(X, hinges)
     w = max(1.0, q * min(rect.width(), rect.height()) / 700)
@@ -186,6 +191,43 @@ def _paper(p, rect, plan, made, X, cam, q):
     im = QImage(buf.data, W, H, 4 * W, QImage.Format_ARGB32).copy()
     p.setRenderHint(QPainter.SmoothPixmapTransform)
     p.drawImage(rect, im)
+
+
+def _pinched(mesh, made, X, cam):
+    """Where thumb and finger take hold: the two mountain folds furthest apart, left and right, of one tip."""
+    act = made["act"] & (np.array(mesh.sign) < 0)
+    if not act.any():
+        act = made["act"]
+    if not act.any():
+        return []
+    piece = _pieces(mesh, act)[0]
+    ends = np.array(mesh.hinges)[piece][:, :2]
+    at = cam.see(cam.world((X[ends[:, 0]] + X[ends[:, 1]]) / 2))[:, :2]
+    return [at[int(at[:, 0].argmin())], at[int(at[:, 0].argmax())]]
+
+
+def _fingers(p, rect, points, near):
+    """Two fingertips on the paper.  near: 0 still away, 1 holding."""
+    wide = min(rect.width(), rect.height()) * .07
+    for point, side in zip(points, (-1, 1)):
+        away = np.array([side * .62, .78])
+        tip = point + away * (wide * .42 + (1 - near) * wide * 3.2)
+        end = tip + away * max(rect.width(), rect.height())
+        a, b = QPointF(*tip), QPointF(*end)
+        p.save()
+        p.setOpacity(min(1.0, near * 1.6) * .93)
+        for colour, width, off in (("#00000050", 1.0, wide * .22), ("#8a5a44", 1.0, 0), ("#e8b89a", .9, 0), ("#f4cdb2", .42, -wide * .1)):
+            thick = QPen(QColor(colour) if len(colour) == 7 else QColor(20, 24, 34, 60), wide * width, Qt.SolidLine, Qt.RoundCap)
+            p.setPen(thick)
+            shift = QPointF(off, abs(off) * (.6 if off > 0 else 0))
+            p.drawLine(a + shift, b + shift)
+        nail = tip + away * wide * .12
+        p.translate(QPointF(*nail))
+        p.rotate(math.degrees(math.atan2(away[1], away[0])))
+        p.setPen(pen("#c98d79", wide * .045))
+        p.setBrush(QColor("#f7dcd2"))
+        p.drawEllipse(QPointF(wide * .08, 0), wide * .34, wide * .25)
+        p.restore()
 
 
 def _map(p, box, plan, made, turn, u, title):
@@ -307,6 +349,10 @@ def picture(p, rect, plan, i, t=1.0, spin=None, u=1.0, caption=True):
     most = max(rect.width(), rect.height())
     q = min(1.0, 700 / most) if draw.FAST else max(1.0, min(3.0, 1.6 * dev, math.sqrt(3e6 / max(1.0, rect.width() * rect.height()))))
     _paper(p, rect, plan, made, X, cam, q)
+    if FINGERS and made["ok"]:
+        near = ease((t - TURNS) / (MOVES[0] - TURNS)) * (1 - ease((t - MOVES[1]) / (1 - MOVES[1])))
+        if near > .01:
+            _fingers(p, rect, _pinched(mesh, made, X, cam), near)
     _map(p, QRectF(rect.x() + 8 * u, rect.y() + 8 * u, side, side + 21 * u), plan, made, turn, u,
          "You are folding here" if side > 130 * u else "")
     if caption:
@@ -318,9 +364,11 @@ def picture(p, rect, plan, i, t=1.0, spin=None, u=1.0, caption=True):
         if abs(turning) > .35:
             _caption(p, rect, 1, "Turn your paper like this", u)
         elif t < MOVES[0]:
-            _caption(p, rect, 1, "Find the red and blue lines on your paper", u)
+            _caption(p, rect, 1, "Find the red and blue lines on your paper" if LINES else
+                     "Find these folds on your paper: see the small map", u)
         elif t < MOVES[1]:
-            _caption(p, rect, 2, "Pinch the red lines and bring them together", u)
+            _caption(p, rect, 2, "Pinch the red lines and bring them together" if LINES else
+                     "Pinch the ridges and bring them together", u)
         else:
             _caption(p, rect, 3, f"That is tip {tips[0]}" if len(tips) == 1 else
                      f"Those are tips {join(tips)}" if tips else "These folds are done", u)

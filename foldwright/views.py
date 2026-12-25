@@ -9,7 +9,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import QListWidget, QListWidgetItem, QPushButton, QSizePolicy, QWidget
 
-from . import draw, engine, store, theme
+from . import draw, engine, store, table, theme
 from .draw import SOFT, pen
 from .planner import easier_plan, find_plans
 
@@ -23,9 +23,14 @@ class Viewer(QWidget):
         self.plan = self.step = None
         self.t, self.spin, self.grab, self.zoom, self.shift = 1.0, None, None, 1.0, QPointF(0, 0)
         self.speed = 1.0
+        self.lines, self.fingers = True, False          # what is shown on the moving paper
         self.timer = QTimer(self)
         self.timer.setInterval(33)
         self.timer.timeout.connect(self._tick)
+        self.settle = QTimer(self)                      # runs while the wheel is turning
+        self.settle.setSingleShot(True)
+        self.settle.setInterval(220)
+        self.settle.timeout.connect(self.update)        # then the sharp picture
 
     def show_step(self, plan, step, animate=True):
         kind = lambda q: draw.spin_of(plan, q) if q is not None and plan.model else None
@@ -93,6 +98,7 @@ class Viewer(QWidget):
         old = self.zoom
         self.zoom = min(8.0, max(1.0, old * 1.0015 ** e.angleDelta().y()))
         at = e.position() - QPointF(self.width() / 2, self.height() / 2)
+        self.settle.start()                             # a rough picture while it turns: it keeps up
         self._shift(at - (at - self.shift) * (self.zoom / old))
         e.accept()
 
@@ -157,7 +163,7 @@ class Viewer(QWidget):
             draw.font(p, 15)
             p.drawText(QRectF(self.rect()), Qt.AlignCenter, "Folding a sheet in simulation…\nThe animation of this step appears here as soon as it is ready.")
         elif self.step is not None:
-            draw.FAST = self.timer.isActive() or self.grab is not None
+            draw.FAST = self.timer.isActive() or self.grab is not None or self.settle.isActive()
             edge = QPainterPath()
             edge.addRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 9, 9)
             p.setClipPath(edge)
@@ -165,7 +171,9 @@ class Viewer(QWidget):
             p.translate(mid + self.shift)
             p.scale(self.zoom, self.zoom)
             p.translate(-mid)
+            table.LINES, table.FINGERS = self.lines, self.fingers
             draw.step(p, QRectF(self.rect()).adjusted(8, 8, -8, -8), self.plan, self.step, 1.0, self.t, self.spin)
+            table.LINES, table.FINGERS = True, False    # printed pictures always show the lines
             draw.FAST = False
 
 

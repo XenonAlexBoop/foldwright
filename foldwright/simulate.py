@@ -17,7 +17,7 @@ import numpy as np
 from scipy.sparse import coo_matrix, identity
 from scipy.sparse.linalg import splu
 
-from . import stages
+from . import background, stages
 
 
 def _cross2(a, b, c):
@@ -429,7 +429,7 @@ FLOOR = 8.0                     # how firmly the table holds up paper that tries
 ONWARD = [(3.0, .6, .004, 40, 6), (3.0, 1.5, .01, 40, 6), (.5, .6, .02, 40, 6), (.1, .6, .004, 40, 6), (None, .6, .02, 40, 6),
           (None, 1.5, .02, 60, 6), (None, 1.0, .08, 30, 6), (None, 3.0, .01, 40, 2)]
 # The last part: the whole sheet is being folded by then, so there is nothing left to hold on the table
-CLOSING = [(None, .6, .02, 40, 6), (None, .6, .02, 60, 30), (None, 1.5, .02, 40, 6), (None, 1.0, .08, 90, 30), (None, 2.5, .01, 60, 30)]
+CLOSING = [(None, 2.5, .01, 60, 30), (None, .6, .02, 40, 6), (None, 1.5, .02, 40, 6)]
 # A part by itself on a flat sheet, for when that fails: (table, pull, other creases)
 ALONE = [(10.0, 2.0, .004), (5.0, .8, .004), (2.0, 2.0, .02), (.6, 1.0, .004), (.1, 1.0, .02), (10.0, 6.0, .004), (2.0, 2.0, .001)]
 
@@ -511,7 +511,7 @@ class Parts:
             self.mesh = Mesh(g, False)
         mesh = self.mesh
         self.parts = stages.split(g, mesh)
-        self.contact = None
+        self.contact = self.name = None
         N = len(mesh.verts)
         self.flat = np.c_[mesh.flat - mesh.flat.mean(0), np.zeros(N)]
         self.X = self.flat.copy()                       # the paper after the parts made so far
@@ -527,16 +527,46 @@ class Parts:
             return len(self.done) == len(self.parts) or self._make(stop)
 
     def _make(self, stop):
+        i = len(self.done)
+        self.name = self.name or background.name_of(self.mesh, self.parts)
+        got = background.load(self.name, i)
+        if got is None:
+            got = background.work(self.name, self, stop) if background.REMOTE else self.work(stop)
+            if got is None:
+                return False
+            background.save(self.name, i, got)
+        entry, self.X, self.seen, self.on, self.turn = got
+        self.done.append(entry)
+        return True
+
+    def state(self):
+        """What the next part starts from."""
+        return self.X, self.seen, self.on, self.turn, [d["alone"] for d in self.done]
+
+    @classmethod
+    def resume(cls, mesh, parts, state):
+        """The same sheet in another process."""
+        sheet = cls.__new__(cls)
+        sheet.mesh, sheet.parts, sheet.contact = mesh, parts, None
+        sheet.flat = np.c_[mesh.flat - mesh.flat.mean(0), np.zeros(len(mesh.verts))]
+        sheet.X, sheet.seen, sheet.on, sheet.turn, alone = state
+        sheet.done = [dict(alone=a) for a in alone]
+        return sheet
+
+    def work(self, stop=lambda: False):
+        """Fold the next part.  Returns (its entry, then what the part after starts from), or None."""
         mesh = self.mesh
         if self.contact is None:
             self.contact = _Contact(mesh)
         sign = np.array(mesh.sign, float)
         new = self.parts[len(self.done)]["creases"] & (sign != 0)
+        was = self.X, self.seen, self.on
         got = self._onward(new, sign, stop)
         if got is not None and not got["ok"]:
             got = self._alone(new, sign, stop) or got
         if got is None or stop():
-            return False
+            self.X, self.seen, self.on = was
+            return None
         H = np.array(mesh.hinges)
         # the sheet is turned so that the part being folded is nearest
         end = got["shapes"][-1]
@@ -546,8 +576,7 @@ class Parts:
         got["turn"] = self.turn
         times, shapes = _even(got["shapes"], 90)
         got.update(times=times, shapes=shapes)
-        self.done.append(got)
-        return True
+        return got, self.X, self.seen, self.on, self.turn
 
     def _onward(self, new, sign, stop):
         """Fold part `new` on top of what is folded already.  None if interrupted."""
@@ -586,15 +615,18 @@ class Parts:
                 break
         shapes, strain, _, X, seen = best[1]
         if last:                                        # press the base flat, as far as the paper lets itself
+            wasted = 0
             for hold in (1.5, 4.0, .6, 10.0):
-                if flatter(seen) > .95 or time.time() - start > 45:
+                if wasted == 2 or flatter(seen) > .92 or time.time() - start > 25:
                     break
                 got = _close(mesh, self.contact, X, seen, sign * np.pi, np.where(sign == 0, 1.0, hold), 40, 20,
-                             halt=lambda: stop() or time.time() > start + 45)
+                             halt=lambda: stop() or time.time() > start + 25)
                 if stop():
                     return None
                 if got[2] and got[1] < max(.3, strain) and flatter(got[4]) > flatter(seen) + .005:
                     shapes, strain, X, seen = shapes + got[0][1:], got[1], got[3], got[4]
+                else:
+                    wasted += 1
         shut = float((sign * seen)[new].mean() / np.pi)
         ok = shut > .65 and strain < .45
         out = [shapes[0]]

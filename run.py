@@ -1,5 +1,7 @@
 """Start Foldwright:  python run.py"""
-from foldwright.app import main
+import multiprocessing
 
 if __name__ == "__main__":
+    multiprocessing.freeze_support()            # the simulation runs in a second process, also when packaged
+    from foldwright.app import main
     main()

@@ -27,6 +27,7 @@ def files(folder, name, plan):
     out = {"drawing": folder / f"{name}.foldwright", "tutorial": folder / f"{name} tutorial.pdf"}
     if plan.model is not None:
         out["template"] = folder / f"{name} template.pdf"
+        out["numbered"] = folder / f"{name} template by steps.pdf"
         out["fold"] = folder / f"{name}.fold"
     return out
 
@@ -36,7 +37,8 @@ def save(folder, name, plan, drawing):
     todo = files(folder, name, plan)
     Path(folder).mkdir(parents=True, exist_ok=True)
     write = dict(drawing=lambda p: store.write_safely(p, drawing), tutorial=lambda p: draw.save_tutorial(p, plan, name),
-                 template=lambda p: draw.save_template(p, plan), fold=lambda p: draw.save_fold(p, plan))
+                 template=lambda p: draw.save_template(p, plan),
+                 numbered=lambda p: draw.save_template(p, plan, True), fold=lambda p: draw.save_fold(p, plan))
     failed = []
     for kind, path in todo.items():
         try:

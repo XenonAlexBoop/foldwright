@@ -17,10 +17,11 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDial
                                QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressBar, QScrollArea, QSlider,
                                QStackedWidget, QVBoxLayout, QWidget)
 
-from . import draw, engine, library, roles, store, theme, update
+from . import background, draw, engine, library, roles, store, theme, update
 from .canvas import Canvas
 from .figure import FIGURES, SHAPES, Figure
-from .planner import (GRIDS, SMALLEST, find_plans, fitting_grid, grow_tree, ladder, read_drawing, suggested,   # noqa: F401
+from .follow import Follow
+from .planner import (GRIDS, SMALLEST, beginner_plan, find_plans, fitting_grid, grow_tree, ladder, read_drawing, suggested,   # noqa: F401
                       tree_levels)
 from .subjects import SUBJECTS
 from .tutorial import OutlinePlan, Step
@@ -133,6 +134,7 @@ class Window(QMainWindow):
         col.addWidget(self.pages)
         for make in (self._draw_page, self._choose_page, self._fold_page, self._home_page):
             self.pages.addWidget(make())
+        self.along = None                               # the full-screen window, while it is open
         self._actions()
         self._restore_settings()
         self.apply_theme()
@@ -979,6 +981,7 @@ class Window(QMainWindow):
         self.export_action.setEnabled(self.plan is not None)
         self.model_action.setEnabled(self.plan is not None)
         self.easier_btn.setEnabled(not working and any(p.model for p in self.plans))
+        self.beginner_btn.setEnabled(not working and any(p.model for p in self.plans))
 
     def paper_size(self):
         return PAPERS[self.paper.currentText()] or (self.w_cm.value(), self.h_cm.value())
@@ -1021,6 +1024,41 @@ class Window(QMainWindow):
         w.moved.connect(self._moved)
         w.finished.connect(self._finished)
         return w
+
+    def _beginner(self):
+        """Add, or go to, a version of the figure that somebody new to this can fold."""
+        if self.searching or not any(p.model for p in self.plans):
+            return
+        self._stop_easier()
+        plan = next((p for p in self.plans if p.title == "For beginners"), None)
+        if plan is None:
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                plan = beginner_plan(self.job)
+            except engine.FigureError:
+                plan = None
+            finally:
+                QApplication.restoreOverrideCursor()
+            if plan is None:
+                self.easier_note.setText("This figure won't fit on big squares. Try it with fewer limbs.")
+                self.easier_note.show()
+                return
+            same = next((p for p in self.plans if p.model and p.G <= plan.G and len(p.tree.leaves) >= len(plan.tree.leaves)
+                         and len(p.creases) <= len(plan.creases)), None)
+            if same is not None:
+                plan = same
+                self.easier_note.setText(f"“{same.title}” is already the easiest version of this figure.")
+                self.easier_note.show()
+            else:
+                self._found(plan)
+                if self.worker is not None:             # so that the new one is animated first
+                    self.worker.halt = True
+                else:
+                    self._animate()
+        k = self.plans.index(plan)
+        self.cards.button(k).setChecked(True)
+        self.pick(k)
+        QTimer.singleShot(50, lambda: self.card_area.ensureWidgetVisible(self.cards.button(k)))
 
     def _easier(self):
         """Start looking for a version that folds more easily, or stop looking."""
@@ -1074,6 +1112,8 @@ class Window(QMainWindow):
         for view, here in ((self.big, 1), (self.stage, 2)):
             if view.plan is plan:
                 view.arrived(here == 2 and self.pages.currentIndex() == 2)
+        if self.along is not None and self.along.plan is plan:
+            self.along.arrived()
         if plan is self.plan and self.stage.step is not None and self.stage.step.kind == "collapse":
             self._step_text(self.stage.step)
 
@@ -1154,6 +1194,9 @@ class Window(QMainWindow):
         self.easier_btn = button("Look for an easier version", self._easier,
                                  tip="Compares dozens of slightly different versions and keeps the one that folds best. Takes two or three minutes.")
         left.addWidget(self.easier_btn)
+        self.beginner_btn = button("Make a beginner version", self._beginner,
+                                   tip="Big squares and fewer limbs, for a first try")
+        left.addWidget(self.beginner_btn)
         self.cards = QButtonGroup(self)
         self.cards.idClicked.connect(self.pick)
         row.addLayout(left)
@@ -1193,6 +1236,7 @@ class Window(QMainWindow):
         self.steps.setCurrentRow(self.index)
         self.steps.blockSignals(False)
         self.save_template.setEnabled(base)
+        self.save_numbered.setEnabled(base)
         self.save_fold.setEnabled(base)
         self.show_step(self.index)
         self._refresh()
@@ -1232,11 +1276,15 @@ class Window(QMainWindow):
         self.steps.setTextElideMode(Qt.ElideRight)
         self.steps.currentRowChanged.connect(self.show_step)
         left.addWidget(self.steps, 1)
+        left.addWidget(button("Fold along (full screen)", self.fold_along,
+                              tip="One step at a time over the whole screen; the space bar moves on  (F11)"))
+        QShortcut(QKeySequence("F11"), page, activated=self.fold_along)
         left.addWidget(button("Save model…", self.save_model, tip="All its files in one folder  (Ctrl+M)"))
         save = button("Single files…")
         menu = QMenu(save)
         menu.addAction("Tutorial (PDF)", lambda: self.export("tutorial"))
         self.save_template = menu.addAction("Full-size template to fold on (PDF)", lambda: self.export("template"))
+        self.save_numbered = menu.addAction("Template coloured and numbered by step (PDF)", lambda: self.export("numbered"))
         self.save_fold = menu.addAction("Crease pattern for Origami Simulator (FOLD)", lambda: self.export("fold"))
         save.setMenu(menu)
         left.addWidget(save)
@@ -1276,6 +1324,22 @@ class Window(QMainWindow):
         play.addWidget(self.scrub, 1)
         play.addWidget(self.speed)
         nav.addLayout(play)
+        self.shown = QWidget(objectName="page")           # what to draw on the moving paper
+        shown = QHBoxLayout(self.shown)
+        shown.setContentsMargins(2, 0, 0, 0)
+        shown.setSpacing(16)
+        for name, text, default, tip in (("lines", "Dashed fold lines", True, "The red and blue lines on the moving paper (L)"),
+                                         ("fingers", "Fingers", False, "Two fingers showing where to pinch (F)")):
+            box = QCheckBox(text)
+            box.setToolTip(tip)
+            box.setChecked(self._setting(name, default))
+            box.setCursor(Qt.PointingHandCursor)
+            setattr(self.stage, name, box.isChecked())
+            box.toggled.connect(lambda on, name=name: self._show_on_paper(name, on))
+            QShortcut(QKeySequence(name[0].upper()), page, activated=box.toggle)
+            shown.addWidget(box)
+        shown.addStretch(1)
+        nav.addWidget(self.shown)
         go = QHBoxLayout()
         self.back = button("Back", lambda: self.move(-1), tip="Left arrow")
         self.next = button("Next step", self._next, "go", tip="Right arrow")
@@ -1296,9 +1360,37 @@ class Window(QMainWindow):
         self.replay.setEnabled(moves)
         self.replay.setText("Pause" if v.playing() else "Play" if moves and v.t < 1 else "Play again")
         self.scrub.setEnabled(moves)
+        self.shown.setVisible(v.step is not None and v.step.kind == "collapse")
         self.scrub.blockSignals(True)
         self.scrub.setValue(round(v.t * 1000) if moves else 0)
         self.scrub.blockSignals(False)
+
+    def _show_on_paper(self, name, on):
+        setattr(self.stage, name, on)
+        if self.keep:
+            self.keep.settings[name] = on
+            self.keep.save_settings()
+        self.stage.update()
+
+    def fold_along(self):
+        """The steps over the whole screen, for folding with the paper in both hands."""
+        if self.plan is None or self.along is not None:
+            return
+        self.stage.timer.stop()
+        self.along = w = Follow(self.plan, self.index, self.stage.lines, self.stage.fingers, self)
+        w.moved.connect(self._followed)
+        w.closed.connect(self._unfollowed)
+        w.showFullScreen()
+        w.activateWindow()
+
+    def _followed(self, k):
+        """Keep the place, so that closing the big picture leaves you where you were."""
+        self.steps.setCurrentRow(k)
+        self.stage.timer.stop()
+
+    def _unfollowed(self):
+        w, self.along = self.along, None
+        w.deleteLater()
 
     def _speed_chosen(self, k):
         self.stage.speed = SPEEDS[k][1]
@@ -1398,7 +1490,7 @@ class Window(QMainWindow):
             return
         ext = "fold" if what == "fold" else "pdf"
         name = self._stem()
-        start = f"{name}.fold" if what == "fold" else f"{name} {what}.pdf"
+        start = f"{name}.fold" if what == "fold" else f"{name} {'template by steps' if what == 'numbered' else what}.pdf"
         path, _ = QFileDialog.getSaveFileName(self, "Save", str(self._folder() / start), f"*.{ext}")
         if not path:
             return
@@ -1408,8 +1500,8 @@ class Window(QMainWindow):
         try:
             if what == "tutorial":
                 draw.save_tutorial(path, self.plan, self.name)
-            elif what == "template":
-                draw.save_template(path, self.plan)
+            elif what in ("template", "numbered"):
+                draw.save_template(path, self.plan, what == "numbered")
             else:
                 draw.save_fold(path, self.plan)
             problem = None
@@ -1692,6 +1784,8 @@ def self_test(app, w, folder):
     app.processEvents()
     w.grab().save(str(folder / "choose.png"))
     draw.save_tutorial(folder / "tutorial.pdf", w.plan)
+    if not background.REMOTE:                           # it fell back: the packaged program can't start its helper
+        raise SystemExit("the simulation process didn't work")
     (folder / "ok.txt").write_text(f"{len(w.plans)} options, {len(w.plan.steps)} steps", "utf-8")
 
 
@@ -1712,6 +1806,7 @@ def main():
         import ctypes
         main.mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "FoldwrightIsRunning")
     app = make_app()
+    background.REMOTE = True                            # the window stays quick while sheets are folded
     if len(sys.argv) == 3 and sys.argv[1] == "--self-test":
         w = Window()
         w.show()
@@ -1719,6 +1814,8 @@ def main():
         return
     testing = "--busy" in sys.argv or "--test-update" in sys.argv
     w = Window(None if testing else store.Store())
+    if w.keep is not None:
+        background.CACHE = w.keep.folder / "folds"
     w.show()
     update.tidy()
     if not testing:

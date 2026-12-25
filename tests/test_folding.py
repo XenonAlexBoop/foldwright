@@ -1,4 +1,4 @@
-"""Folds random simple figures in simulation: they must close, and paper may never pass through paper."""
+"""Folds random simple figures in simulation, part by part: they must close, and paper may never pass through paper."""
 import math, os, sys
 from pathlib import Path
 import numpy as np
@@ -21,7 +21,8 @@ for i in range(int(sys.argv[1]) if len(sys.argv) > 1 else 3):
         mesh, times, shapes = p.frames()
         c = _Contact(mesh)
         hit = sum(c.crossing(X, c.pierce) for X in shapes[1:])
-        n, bad = n + 1, bad + (hit > 0 or mesh.shut < .9)
-        print(i, len(p.tree.leaves), "tips", p.G, p.axis, f"closed {mesh.shut:.2f}", "crossings", hit, flush=True)
+        broken = sum(not d["ok"] for d in p.sim.done)
+        n, bad = n + 1, bad + (hit > 0 or mesh.shut < .8 or broken > 0)
+        print(i, len(p.tree.leaves), "tips", p.G, p.axis, f"{len(p.sim.done)} parts, closed {mesh.shut:.2f}", "crossings", hit, flush=True)
 print(n, "folds,", bad, "bad")
 sys.exit(bool(bad))

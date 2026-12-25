@@ -3,8 +3,8 @@
 The grid triangles are merged into the real facets.  Every crease is a hinge that is slowly
 driven shut.  Edges resist stretching, facets resist bending, and layers push each other away
 before they touch.  A step in which paper would pass through paper is never taken, so every
-picture is something a sheet can really do.  Several ways of folding are tried (all creases
-together, short ones first, middle first...) and the one that closes best is kept.
+picture is something a sheet can really do.  The sheet is closed a few
+creases at a time (see stages), and several ways of closing each part are tried.
 """
 from __future__ import annotations
 
@@ -338,44 +338,26 @@ class _Contact:
 
 GAP, PUSH, REACH = .12, .02, .25        # layers stay this far apart (in squares), how hard, longest move
 BAR = 60.0                              # stiffness of edges
-STEPS, PRESS, RELAX = 60, 20, 6
-WAYS = [dict(lead=.6, by="short"), dict(), dict(stiff=.3), dict(lead=.6, by="rim"), dict(lead=1.5, stiff=.3), dict(pull=.05, lead=.6),
-        dict(stiff=.1), dict(lead=1.5, by="rim", stiff=.3), dict(lead=.6, by="long")]
 
+def _close(mesh, contact, X, from_, aim, insist, steps, press, halt=lambda: False):
+    """Carry on from the shape X, whose fold angles are from_, towards the angles aim.
 
-def _close(mesh, contact, end, stiff=1.0, pull=0.0, lead=0.0, by="mid", halt=lambda: False, part=None):
-    """One attempt: (shapes, how far the creases closed: mean and worst, largest stretch).
-
-    part: (shape, fold angles, angles to reach, how much each crease insists, steps) to carry on from a
-    half folded sheet and close only some creases; the result then ends with the new shape and angles.
+    insist: how hard each crease pulls towards its angle.  Returns (shapes passed through, largest stretch,
+    whether it ran to the end, the new shape, its angles).
     """
     N = len(mesh.verts)
     flat = np.c_[mesh.flat - mesh.flat.mean(0), np.zeros(N)]
-    B, H, s = np.array(mesh.bars), np.array(mesh.hinges), np.array(mesh.sign, float)
+    B, H = np.array(mesh.bars), np.array(mesh.hinges)
     L0 = np.linalg.norm(flat[B[:, 0]] - flat[B[:, 1]], axis=1)
     long = np.linalg.norm(flat[H[:, 0]] - flat[H[:, 1]], axis=1)
-    out_ = np.abs((flat[H[:, 0]] + flat[H[:, 1]])[:, :2] / 2).max(1) / np.abs(flat).max()
-    late = {"mid": out_, "rim": 1 - out_, "long": 1 - long / long.max(), "short": long / long.max()}[by]
-    kb, kh = np.sqrt(BAR / L0), np.sqrt(np.where(s != 0, .6, stiff) * long)
+    kb, firm = np.sqrt(BAR / L0), np.sqrt(insist * long)
     nb, nh = len(B), len(H)
     dof = lambda Q: (3 * Q[:, :, None] + np.arange(3)).reshape(len(Q), 3 * Q.shape[1])
     rows = np.r_[np.repeat(np.arange(nb), 6), np.repeat(np.arange(nh), 12) + nb]
     cols = np.r_[dof(B).ravel(), dof(H).ravel()]
-    X = flat.copy()
-    steps, press, relax = STEPS, PRESS, RELAX
-    if part is not None:
-        X, from_, aim, insist, steps, press = part
-        relax, pull = 0, 0.0
-        kh = np.sqrt(insist * long)
-    z = end[:, 2]
-    seen = np.zeros(nh)
-    if part is None:
-        X[:, 2] = .05 * (z - z.mean()) / max(1, np.ptp(z)) + np.random.default_rng(0).normal(0, 1e-3, N)
-    else:
-        seen = from_.copy()
-    eye, shapes = identity(3 * N, format="csc"), [flat if part is None else X]
+    seen, eye, shapes = from_.copy(), identity(3 * N, format="csc"), [X]
 
-    def state(X, want, goal, kh):
+    def state(X, want, kh):
         d = X[B[:, 1]] - X[B[:, 0]]
         L = np.linalg.norm(d, axis=1)
         th, grad = _angles(X, H)
@@ -383,22 +365,18 @@ def _close(mesh, contact, end, stiff=1.0, pull=0.0, lead=0.0, by="mid", halt=lam
         r = np.r_[kb * (L - L0), kh * (th - want)]
         q, w, n, D = contact.pairs(X)
         y = D / GAP
-        e = .5 * (r @ r) + PUSH * (-(y - 1) ** 2 * np.log(y)).sum() + .5 * pull * ((X - goal) ** 2).sum()
+        e = .5 * (r @ r) + PUSH * (-(y - 1) ** 2 * np.log(y)).sum()
         return e, r, d / L[:, None], th, grad, (q, w, n, y)
 
-    firm = kh
-    for step in range(1, steps + press + relax + 1):
+    step = 0
+    for step in range(1, steps + press + 1):
         if halt():
             break
         t = min(1, step / steps)
-        if part is None:
-            want = s * np.pi * np.clip(t * (1 + lead) - lead * late, 0, 1)
-            goal = flat * (1 - t) + end * t
-        else:
-            want, goal = from_ * (1 - t) + aim * t, X
-        kh = firm * 1.12 ** (max(0, step - steps) if step <= steps + press else 0)
+        want = from_ * (1 - t) + aim * t
+        kh = firm * 1.12 ** max(0, step - steps)        # then stiffen the creases, to press it flat
         contact.near(X, GAP + 2 * REACH)
-        X0, now = X, state(X, want, goal, kh)
+        X0, now = X, state(X, want, kh)
         for _ in range(12):
             e, r, u, th, grad, (q, w, n, y) = now
             J = coo_matrix((np.r_[(kb[:, None] * np.c_[-u, u]).ravel(), (kh[:, None] * np.c_[grad[0], grad[1], grad[2], grad[3]]).ravel()],
@@ -407,14 +385,14 @@ def _close(mesh, contact, end, stiff=1.0, pull=0.0, lead=0.0, by="mid", halt=lam
             b2 = np.maximum(-2 * np.log(y) - 4 * (y - 1) / y + (y - 1) ** 2 / y ** 2, 0) * PUSH / GAP ** 2
             C, at = (w[:, :, None] * n[:, None, :]).reshape(len(q), 12), dof(q).ravel()
             D = coo_matrix(((C * np.sqrt(b2)[:, None]).ravel(), (np.repeat(np.arange(len(q)), 12), at)), shape=(len(q), 3 * N)).tocsc()
-            G = J.T @ r + np.bincount(at, (C * b1[:, None]).ravel(), 3 * N) + pull * (X - goal).ravel()
-            dx = splu((J.T @ J + D.T @ D + (.02 + pull) * eye).tocsc(), permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0,
+            G = J.T @ r + np.bincount(at, (C * b1[:, None]).ravel(), 3 * N)
+            dx = splu((J.T @ J + D.T @ D + .02 * eye).tocsc(), permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0,
                       options=dict(SymmetricMode=True)).solve(-G).reshape(N, 3)
             a, ok = min(1, REACH / max(np.linalg.norm(dx, axis=1).max(), 1e-9)), False
             for _ in range(12):
                 Y = X + a * dx
                 if np.abs(Y - X0).max() < 2 * REACH and not contact.crossing(Y):
-                    new = state(Y, want, goal, kh)
+                    new = state(Y, want, kh)
                     if new[0] < e:
                         ok = True
                         break
@@ -426,18 +404,14 @@ def _close(mesh, contact, end, stiff=1.0, pull=0.0, lead=0.0, by="mid", halt=lam
             far = np.abs(X - X0).max()
             if far > (REACH if ok else REACH / 2):
                 contact.near(X, GAP + 2 * REACH)
-                X0, now = X, state(X, want, goal, kh)
+                X0, now = X, state(X, want, kh)
             elif not ok:
                 break
             if ok and e - now[0] < 1e-4 * max(e, 1e-3):
                 break
         shapes.append(X)
-    done = step == steps + press + relax
-    shut = (s * seen)[s != 0] / np.pi
     strain = float(np.abs(np.linalg.norm(X[B[:, 1]] - X[B[:, 0]], axis=1) / L0 - 1).max())
-    if part is not None:
-        return shapes, strain, done, X, seen
-    return shapes, float(shut.mean()), float(shut.min()), strain, done
+    return shapes, strain, step == steps + press, X, seen
 
 
 def base_shape(g, mesh):
@@ -467,13 +441,12 @@ class Parts:
             self.mesh = Mesh(g, False)
         mesh = self.mesh
         self.parts = stages.split(g, mesh)
-        self.contact, self.end = None, base_shape(g, mesh)
-        self.end -= self.end.mean(0)
+        self.contact = None
         N = len(mesh.verts)
         self.flat = np.c_[mesh.flat - mesh.flat.mean(0), np.zeros(N)]
-        rise = self.end[:, 2] - self.end[:, 2].mean()
+        rise = base_shape(g, mesh)[:, 2]                # a hint of which way each corner will go
         self.X = self.flat.copy()
-        self.X[:, 2] = .05 * rise / max(1, np.ptp(self.end[:, 2])) + np.random.default_rng(0).normal(0, 1e-3, N)
+        self.X[:, 2] = .05 * (rise - rise.mean()) / max(1, np.ptp(rise)) + np.random.default_rng(0).normal(0, 1e-3, N)
         self.seen = np.zeros(len(mesh.hinges))
         self.on = np.zeros(len(mesh.hinges), bool)
         self.done = []                                  # per part made: dict(shapes, shut, strain, ok)
@@ -498,8 +471,8 @@ class Parts:
             # creases still to come give way; those inside a facet keep it flat
             insist = np.where(sign == 0, 1.0, np.where(on, hold * (2.5 if last else 1), give))
             limit = min(start + patience, time.time() + (patience if best is None else patience / 3))
-            got = _close(mesh, self.contact, self.end, halt=lambda: stop() or time.time() > limit,
-                         part=(self.X, self.seen, aim, insist, steps * 3 // 2 if last else steps, press * 3 if last else press))
+            got = _close(mesh, self.contact, self.X, self.seen, aim, insist, steps * 3 // 2 if last else steps,
+                         press * 3 if last else press, halt=lambda: stop() or time.time() > limit)
             if stop():
                 return False
             closed = (sign * got[4])[new].mean() / np.pi
@@ -514,6 +487,17 @@ class Parts:
             if got[2] and got[1] < .3 and (judged > high or judged > high - .07 and tried >= 2) or time.time() - start > patience:
                 break
         shapes, strain, done, X, seen = best[1]
+        if last:                                        # press the base flat, as far as the paper lets itself
+            flatter = lambda angles: float((sign * angles)[sign != 0].mean() / np.pi)
+            for hold in (1.5, 4.0, .6, 10.0):
+                if flatter(seen) > .95 or time.time() - start > 1.5 * patience:
+                    break
+                got = _close(mesh, self.contact, X, seen, sign * np.pi, np.where(sign == 0, 1.0, hold), 40, 20,
+                             halt=lambda: stop() or time.time() > start + 1.5 * patience)
+                if stop():
+                    return False
+                if got[2] and got[1] < max(.3, strain) and flatter(got[4]) > flatter(seen) + .005:
+                    shapes, strain, X, seen = shapes + got[0][1:], got[1], got[3], got[4]
         shut = float((sign * seen)[new].mean() / np.pi)
         ok = shut > .65 and strain < .45
         shapes = [self.flat] + shapes[1:] if i == 0 else shapes
@@ -525,41 +509,6 @@ class Parts:
         self.done.append(dict(shapes=shapes, times=times, shut=shut, strain=strain, ok=ok,
                               total=float((sign * self.seen)[sign != 0].mean() / np.pi)))
         return True
-
-
-def fold(g, patience=40.0, stop=lambda: False):
-    """(mesh, times from 0 to 1, shapes from the flat sheet to the closed base).  mesh.shut: how far it closed, 0 to 1."""
-    start = time.time()
-    try:
-        mesh = Mesh(g)
-    except ValueError:                                  # a facet with a hole in it
-        mesh = Mesh(g, False)
-    flat, end = mesh.flat - mesh.flat.mean(0), base_shape(g, mesh)
-    end -= end.mean(0)
-    U, _, Vt = np.linalg.svd(end[:, :2].T @ flat)
-    end[:, :2] = end[:, :2] @ (U @ np.diag([1, np.sign(np.linalg.det(U @ Vt))]) @ Vt)
-    contact, best = _Contact(mesh), None
-    for way in WAYS:
-        limit = start + patience * (1 if best else 4)
-        got = _close(mesh, contact, end, halt=lambda: time.time() > limit or stop(), **way)
-        score = got[1] + .3 * got[2] - .7 * max(0, got[3] - .1)
-        if got[4] and (best is None or score > best[0]):
-            best = (score, got)
-        # Stop at a clean fold, and don't keep somebody waiting for a slightly better one than a good one.
-        spent = time.time() - start
-        if best:
-            shut, worst, strain = best[1][1:4]
-            if shut > .95 and worst > .7 and strain < .2 or shut > .93 and spent > 6 or shut > .9 and spent > 15:
-                break
-        if spent > patience or stop():
-            break
-    if best is None:
-        best = (0, got)
-    shapes, mesh.shut, mesh.worst, mesh.strain, _ = best[1]
-    for k in range(1, len(shapes)):                     # keep the view steady
-        shapes[k] = _turn(shapes[k], shapes[k - 1])
-    times, shapes = _even(shapes)
-    return mesh, times, shapes
 
 
 def _even(shapes, count=180):

@@ -229,7 +229,7 @@ def easier_plan(job, say=lambda text: None, stop=lambda: False, patience=75.0, b
         back = 0.0 if job.get("one_colour") or flip else draw.back_showing(plan)
         if back > .06 and n < len(best) - 1:            # the wrong colour would show
             continue
-        plan.frames(stop, patience=20.0)
+        plan.frames(stop)
         if not plan.moving:
             break
         mesh = plan.frames()[0]

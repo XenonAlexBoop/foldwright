@@ -164,7 +164,8 @@ class GridPlan(Plan):
                     on_part()
                 continue
             n, done, mesh = len(self.sim.parts), self.sim.done, self.sim.mesh
-            mesh.shut = done[-1]["total"]
+            mesh.shut = done[-1]["total"]               # the base, the worst part, the most stretched paper
+            mesh.worst, mesh.strain = min(d["shut"] for d in done), max(d["strain"] for d in done)
             self._frames = (mesh, [(i + x) / n for i, d in enumerate(done) for x in d["times"]], [x for d in done for x in d["shapes"]])
         return self._frames
 

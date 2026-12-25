@@ -241,7 +241,7 @@ class Slow:
     def __init__(self):
         self.moving = False
 
-    def frames(self, stop):
+    def frames(self, stop, on_part=None):
         if not stop():
             made.append(self)
             self.moving = True
@@ -256,8 +256,8 @@ check(made == [b, a, c], "the chosen option is animated first")
 made, a.moving, b.moving, c.moving = [], False, False, False
 
 
-def once(stop):                                         # the reader moves on to c while a is being made
-    a.frames = lambda s: Slow.frames(a, s)
+def once(stop, on_part=None):                                       # the reader moves on to c while a is being made
+    a.frames = lambda s, on_part=None: Slow.frames(a, s)
     worker.wanted, worker.waiting = c, True
     Slow.frames(a, stop)
 

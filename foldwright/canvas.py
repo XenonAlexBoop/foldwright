@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPolygonF
+from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPolygonF
 from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QLineEdit, QMenu, QVBoxLayout, QWidget
 
 from . import draw, roles, shapes, theme
@@ -77,6 +77,7 @@ class Canvas(QWidget):
         self.marks, self.parts, self.waiting = {}, None, None
         self.lines, self.pull, self.skipped = {}, None, set()
         self.limbs, self.owner, self.fatten = [], {}, None
+        self._k = None                  # how big the drawing is shown
 
     # -- state
     def _state(self):
@@ -136,7 +137,23 @@ class Canvas(QWidget):
         return ((e.position().x() - c.x()) / k, (e.position().y() - c.y()) / k)
 
     def _view(self):
-        return QPointF(self.width() / 2, self.height() / 2), min(self.width(), self.height()) / 520
+        """Where the middle of the sheet is, and how big a unit of the drawing is.  A drawing made in a larger
+        window is shown smaller, so that none of it is out of sight."""
+        if self._k is None or QGuiApplication.mouseButtons() == Qt.NoButton:    # it never moves under the pencil
+            w, h = self.width() / 2, self.height() / 2
+            k = min(w, h) / 260
+            if self.mode == "stick":
+                nodes = self.figure.nodes
+                points = list(nodes.values() if hasattr(nodes, "values") else nodes)
+            else:
+                points = [q for o in self.outlines for q in o]
+            x, y = (max((abs(q[i]) for q in points), default=0) for i in (0, 1))
+            if x * k > w:
+                k = max(1.0, w - 60) / x
+            if y * k > h:
+                k = min(k, max(1.0, h - 30) / y)
+            self._k = k
+        return QPointF(self.width() / 2, self.height() / 2), self._k
 
     def _forget(self, k):
         """Remove outline k and keep the symmetry marks of the others."""

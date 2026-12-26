@@ -179,19 +179,23 @@ class Viewer(QWidget):
 
 class Card(QPushButton):
     """One option."""
+    opened = Signal()                   # double-clicked: go and fold this one
 
     def __init__(self, plan):
         super().__init__()
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
-        self.setMinimumHeight(148)
+        self.setMinimumHeight(126)
         self.setAccessibleName(plan.title + ". " + ", ".join(plan.stats))
         self.setStyleSheet("background: transparent; border: none;")
         self.plan = plan
         self.pic = None
 
     def sizeHint(self):
-        return QSize(390, 148)
+        return QSize(390, 126)
+
+    def mouseDoubleClickEvent(self, e):
+        self.opened.emit()
 
     def _picture(self):
         k = self.devicePixelRatioF()
@@ -225,14 +229,14 @@ class Card(QPushButton):
         x, w = 138, self.width() - 150
         p.setPen(theme.q("text"))
         draw.font(p, 16, True)
-        p.drawText(QRectF(x, 12, w, 22), Qt.AlignLeft | Qt.AlignVCenter, self.plan.title)
+        p.drawText(QRectF(x, 9, w, 22), Qt.AlignLeft | Qt.AlignVCenter, self.plan.title)
         draw.font(p, 12.5)
         p.setPen(theme.q("muted"))
-        p.drawText(QRectF(x, 37, w, 36), Qt.TextWordWrap, self.plan.why)
+        p.drawText(QRectF(x, 33, w, 34), Qt.TextWordWrap, self.plan.why)
         *facts, hard = self.plan.stats
         fidelity = next((s for s in facts if "as drawn" in s or "match" in s), "")
         draw.font(p, 11.5)
-        p.drawText(QRectF(x, 77, w, 32), Qt.TextWordWrap | Qt.AlignBottom, fidelity)
+        p.drawText(QRectF(x, 68, w, 28), Qt.TextWordWrap | Qt.AlignBottom, fidelity)
         cx = x
         draw.font(p, 11.5, True)
         for text in (hard, *(s for s in facts if s != fidelity)):
@@ -243,9 +247,9 @@ class Card(QPushButton):
             fill = theme.q({"Easy": "good", "Medium": "mid", "Hard": "hard"}.get(text, "chip"), 40 if text in ("Easy", "Medium", "Hard") else None)
             p.setPen(Qt.NoPen)
             p.setBrush(fill)
-            p.drawRoundedRect(QRectF(cx, 117, tw, 20), 10, 10)
+            p.drawRoundedRect(QRectF(cx, 99, tw, 19), 9.5, 9.5)
             p.setPen(colour)
-            p.drawText(QRectF(cx, 117, tw, 20), Qt.AlignCenter, text)
+            p.drawText(QRectF(cx, 99, tw, 19), Qt.AlignCenter, text)
             cx += tw + 5
 
 

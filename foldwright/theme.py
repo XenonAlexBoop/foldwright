@@ -89,6 +89,7 @@ QPushButton#tool {{ padding: 6px 2px; border: 1px solid transparent; background:
 QPushButton#tool:hover {{ background: {hover}; }}
 QPushButton#tool:checked {{ background: {select}; }}
 QToolButton {{ background: transparent; border: none; border-radius: 8px; padding: 6px 4px; font-size: 12px; }}
+QToolButton[keyed="true"] {{ padding-top: 11px; }}
 QToolButton:hover {{ background: {hover}; }}
 QToolButton:checked {{ background: {select}; color: {on_select}; }}
 QToolButton:disabled {{ color: {faint}; }}

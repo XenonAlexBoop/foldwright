@@ -71,20 +71,26 @@ With [Python 3.10 or newer](https://www.python.org/downloads/), [download the so
 
    Under *How hard* you decide how difficult it gets. The app starts from what your paper allows (16 × 16 squares on a 20 cm sheet) and you can pick a coarser or finer grid. A slider sets how many limb ends to fold; the ones left out turn pale in your drawing.
 2. **Choose.** Compare the options: the axis of symmetry corner to corner or edge to edge, and a coarser grid with fewer folds when the figure fits on one. *Look for an easier version* compares dozens of slightly different versions in two or three minutes and keeps the one that folds best. *Make a beginner version* uses big squares and only the longest limbs. Each option says how hard it is and roughly how long a first try takes.
-3. **Fold.** Every folding step is animated: pause it, drag through it, or watch it very slowly. Fold the grid, add the diagonals, close the base one part at a time, seen from above with the paper lying on a table, each step carrying on from the shape the one before left (the creases to make now are red and blue; a small map shows where on the sheet you are), then bend the limbs into the pose one at a time. Two switches under the picture turn the dashed lines on the paper and a pair of pinching fingers on and off, and *Fold along* (F11) puts one step on the whole screen, moved on with the space bar. Insects and other figures seen from above end up standing on their legs. Scroll on a diagram to zoom in. At the last step, *Save model* asks where to keep it and makes a folder with your model's name holding the drawing, a PDF tutorial, a full-size template to fold directly on (and a second one coloured and numbered by the step that folds each area), and a FOLD file for https://origamisimulator.org (a *Shape* that only fits an outline fold has no template or FOLD file). The next model is offered the same place. *Single files* saves one of them on its own.
+3. **Fold.** Every folding step is animated: pause it, drag through it, or watch it very slowly. Fold the grid, add the diagonals, close the base one part at a time, seen from above with the paper lying on a table, each step carrying on from the shape the one before left (the creases to make now are red and blue; a small map shows where on the sheet you are), then bend the limbs into the pose one at a time. Two switches under the picture turn the dashed lines on the paper and a pair of pinching fingers on and off, and *Fold along* (F11) puts one step on the whole screen, moved on with the space bar. Insects and other figures seen from above end up standing on their legs. Scroll on a diagram to zoom in. At the last step, *Save model* asks where to keep it and makes a folder with your model's name holding the drawing, a PDF tutorial, a full-size template to fold directly on (and a second one coloured and numbered by the step that folds each area), and a FOLD file for https://origamisimulator.org (a *Shape* that only fits an outline fold has no template or FOLD file). The next model is offered the same place. *One file* saves one of them on its own.
 
 ### Your work is kept
 
 Close the app whenever you like. The next time, your drawing, the ways to fold it and the step you had reached are still there. Undo and redo cover every change to a drawing. Save drawings as `.foldwright` files (on Windows a double-click opens them). Nothing leaves your computer.
 
+Every button carries a small bubble with its key. The bubbles can be switched off in the menu.
+
 | Keys | |
 |---|---|
 | Ctrl+N, Ctrl+O, Ctrl+S | new, open, save |
-| Ctrl+M | save the model with all its files |
-| Ctrl+Z, Ctrl+Y | undo, redo |
-| Ctrl+Enter | find ways to fold it |
+| Ctrl+1, Ctrl+2, Ctrl+3 | Draw, Choose, Fold |
+| Ctrl+Z, Ctrl+Y, Ctrl+Del | undo, redo, clear |
 | P, M, E, L, S | pencil, move, eraser, label, symmetry |
+| Ctrl+Enter | find ways to fold it |
+| ↑, ↓, then Enter | choose a way to fold it and start |
 | →, ←, Space | next step, previous step, pause or play the animation |
+| V, L, F | speed, dashed lines, fingers |
+| F11 | fold along on the whole screen |
+| Ctrl+M | save the model with all its files |
 | F1 | all shortcuts |
 
 There is a light and a dark look; it follows your computer unless you choose.

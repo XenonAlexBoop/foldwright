@@ -6,7 +6,7 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QHBoxLayout, QScrollArea, QVBoxLayout, QWidget
 
 from .views import Viewer
-from .widgets import button, label
+from .widgets import Bubble, button, label, readable
 
 
 class Follow(QWidget):
@@ -42,14 +42,19 @@ class Follow(QWidget):
         area.setFocusPolicy(Qt.NoFocus)
         row.addWidget(area)
         column.addLayout(row, 1)
-        keys = label("Space or →  next step      ←  back      R  play again      P  pause      Esc  close", "soft")
         bottom = QHBoxLayout()
-        bottom.addWidget(keys, 1)
-        for text, slot, name in (("Back", lambda: self.go(self.index - 1), None), ("Next step", lambda: self.go(self.index + 1), "go"),
-                                 ("Close", self.close, None)):
+        bottom.setSpacing(16)
+        bottom.setContentsMargins(0, 6, 6, 0)
+        for text, slot, name, key in (("Play again", self.view.replay, None, "R"), ("Pause / play", self.view.toggle, None, "P"), (None, None, None, None),
+                                      ("Back", lambda: self.go(self.index - 1), None, "←"), ("Next step", lambda: self.go(self.index + 1), "go", "Space"),
+                                      ("Close", self.close, None, "Esc")):
+            if text is None:
+                bottom.addStretch()
+                continue
             b = button(text, slot, name)
             b.setFocusPolicy(Qt.NoFocus)                # the space bar always means "next"
             bottom.addWidget(b)
+            Bubble(b, key)
         column.addLayout(bottom)
         for key, slot in (("Space", lambda: self.go(self.index + 1)), ("Right", lambda: self.go(self.index + 1)),
                           ("PgDown", lambda: self.go(self.index + 1)), ("Left", lambda: self.go(self.index - 1)),
@@ -64,14 +69,14 @@ class Follow(QWidget):
         self.index = index
         s = self.plan.steps[index]
         self.title.setText(f"Step {index + 1} of {len(self.plan.steps)}  ·  {s.title}")
-        self.text.setText(s.text)
+        self.text.setText(readable(s.text))
         self.view.show_step(self.plan, s)
         self.moved.emit(index)
 
     def arrived(self):
         """More of the simulation is ready."""
         self.view.arrived(True)
-        self.text.setText(self.plan.steps[self.index].text)
+        self.text.setText(readable(self.plan.steps[self.index].text))
 
     def closeEvent(self, e):
         self.view.timer.stop()

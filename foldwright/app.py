@@ -26,7 +26,7 @@ from .planner import (GRIDS, SMALLEST, beginner_plan, find_plans, fitting_grid, 
 from .subjects import SUBJECTS
 from .tutorial import OutlinePlan, Step
 from .views import Card, Gallery, Improver, Viewer, Worker, figure_picture
-from .widgets import button, card, label, restyle, tool
+from .widgets import Bubble, button, card, label, readable, restyle, tool
 
 PAPERS = {"Square, 15 cm": (15, 15), "Square, 20 cm": (20, 20), "Square, 30 cm": (30, 30), "Square, 50 cm": (50, 50),
           "A4 sheet": (21, 29.7), "Custom size": None}
@@ -118,6 +118,8 @@ class Window(QMainWindow):
         self.plans_key, self.progress, self.plans_unsaved = None, {}, False
         self.theme_mode = self._setting("theme", "auto")
         self.tools = []                                 # buttons with icons, redrawn when the look changes
+        self.keys = {}                                  # key -> the buttons it presses; the one on screen gets it
+        Bubble.wanted = self._setting("bubbles", True)
         theme.use(self.theme_mode)
         self.autosave = QTimer(self)
         self.autosave.setSingleShot(True)
@@ -157,23 +159,49 @@ class Window(QMainWindow):
         brand.setIcon(QIcon(str(Path(__file__).with_name("icon.png"))))
         brand.setIconSize(QSize(24, 24))
         row.addWidget(brand)
-        row.addSpacing(22)
+        Bubble(brand, "Ctrl+H", on_bar=True)
+        row.addSpacing(30)
         self.tabs = QButtonGroup(self)
         for k, t in enumerate(("1  Draw", "2  Choose", "3  Fold")):
             b = button(t, lambda _=0, k=k: self.go(k), check=True)
             self.tabs.addButton(b, k)
             row.addWidget(b)
+            self._key(b, f"Ctrl+{k + 1}", on_bar=True)
         row.addStretch()
         self.update_btn = button(f"Version {update.VERSION}", self._update_click, tip="Look for a newer version")
         row.addWidget(self.update_btn)
+        self._key(self.update_btn, "Ctrl+U", on_bar=True)
         self.theme_btn = button("", self._toggle_theme, tip="Light or dark")
         self.theme_btn.setAccessibleName("Switch between light and dark")
         row.addWidget(self.theme_btn)
+        self._key(self.theme_btn, "Ctrl+D", on_bar=True)
         self.menu_btn = button("Menu", tip="Files, settings and help")
         self.menu = QMenu(self.menu_btn)
         self.menu_btn.clicked.connect(lambda: self.menu.popup(self.menu_btn.mapToGlobal(self.menu_btn.rect().bottomLeft())))
         row.addWidget(self.menu_btn)
+        self._key(self.menu_btn, "F10", on_bar=True)
         return bar
+
+    # -- keys, and the bubbles that name them
+    def _key(self, widget, key, shown=None, do=None, on_bar=False):
+        """`key` presses `widget` while it is on screen, and a bubble on its corner says so."""
+        Bubble(widget, shown or key, on_bar)
+        for k in (key, "Enter") if key == "Return" else (key,):
+            if k not in self.keys:
+                self.keys[k] = []
+                QShortcut(QKeySequence(k), self, activated=lambda k=k: self._pressed(k))
+            self.keys[k].append((widget, do or widget.click))
+
+    def _pressed(self, key):
+        for widget, do in self.keys[key]:
+            if widget.isVisible() and widget.isEnabled():
+                return do()
+
+    def _bubbles(self, on):
+        Bubble.show_all(on)
+        if self.keep:
+            self.keep.settings["bubbles"] = on
+            self.keep.save_settings()
 
     def _action(self, text, slot, keys=(), menu=None):
         a = QAction(text, self)
@@ -188,7 +216,7 @@ class Window(QMainWindow):
     def _actions(self):
         m = self.menu
         self._action("Start page", lambda: self.go(HOME), ["Ctrl+H"], m)
-        self._action("New drawing", self.new_drawing, ["Ctrl+N"], m)
+        self._action("New drawing", lambda: self.new_drawing("stick" if self.pages.currentIndex() == HOME else None), ["Ctrl+N"], m)
         self._action("Open…", self.open_drawing, ["Ctrl+O"], m)
         self.recent_menu = m.addMenu("Open recent")
         self._action("Save", self.save_drawing, ["Ctrl+S"], m)
@@ -205,16 +233,17 @@ class Window(QMainWindow):
         for mode, text in (("auto", "Same as the computer"), ("light", "Light"), ("dark", "Dark")):
             a = self.looks[mode] = looks.addAction(text, lambda mode=mode: self.apply_theme(mode))
             a.setCheckable(True)
+        self.bubble_action = m.addAction("Key bubbles on the buttons")
+        self.bubble_action.setCheckable(True)
+        self.bubble_action.setChecked(Bubble.wanted)
+        self.bubble_action.toggled.connect(self._bubbles)
         self._action("Keyboard shortcuts", self.show_shortcuts, ["F1"], m)
         self._action("About Foldwright", self.show_about, menu=m)
         m.addSeparator()
         self._action("Quit", self.close, ["Ctrl+Q"], m)
         self._action("Find ways to fold it", self.compute, ["Ctrl+Return"])
-        for _, name, _, key, _ in TOOLS:
-            QShortcut(QKeySequence(key), self.pages.widget(0), lambda name=name: self.set_tool(name), context=Qt.WidgetWithChildrenShortcut)
         fold = self.pages.widget(2)
-        for key, slot in ((Qt.Key_Right, lambda: self.move(1)), (Qt.Key_Left, lambda: self.move(-1)), (Qt.Key_Space, lambda: self.stage.toggle()),
-                          (Qt.Key_Home, lambda: self.steps.setCurrentRow(0)), (Qt.Key_End, lambda: self.steps.setCurrentRow(self.steps.count() - 1))):
+        for key, slot in ((Qt.Key_Home, lambda: self.steps.setCurrentRow(0)), (Qt.Key_End, lambda: self.steps.setCurrentRow(self.steps.count() - 1))):
             QShortcut(QKeySequence(key), fold, slot, context=Qt.WidgetWithChildrenShortcut)
         self.menu.aboutToShow.connect(self._fill_recent)
 
@@ -227,9 +256,11 @@ class Window(QMainWindow):
             self.recent_menu.addAction("Nothing yet").setEnabled(False)
 
     def show_shortcuts(self):
-        rows = [("New, open, save", "Ctrl+N, Ctrl+O, Ctrl+S"), ("Undo, redo", "Ctrl+Z, Ctrl+Y"), ("Find ways to fold", "Ctrl+Enter"),
-                ("Pencil, move, eraser, label, symmetry", "P, M, E, L, S"), ("Next and previous step", "→ and ←"), ("Play a step again", "Space"),
-                ("First and last step", "Home and End"), ("Save model (all its files)", "Ctrl+M"), ("Save the tutorial", "Ctrl+E"), ("Zoom a diagram", "Mouse wheel; double-click to reset")]
+        rows = [("New, open, save", "Ctrl+N, Ctrl+O, Ctrl+S"), ("Draw, Choose, Fold", "Ctrl+1, Ctrl+2, Ctrl+3"), ("Undo, redo, clear", "Ctrl+Z, Ctrl+Y, Ctrl+Del"),
+                ("Stick figure, shape", "1, 2"), ("Pencil, move, eraser, label, symmetry", "P, M, E, L, S"), ("Find ways to fold", "Ctrl+Enter"),
+                ("Choose a way to fold it", "↑ and ↓, then Enter"), ("Next and previous step", "→ and ←"), ("Play, pause, play again", "Space"),
+                ("Speed, dashed lines, fingers", "V, L, F"), ("First and last step", "Home and End"), ("Fold along on the whole screen", "F11"),
+                ("Save model (all its files)", "Ctrl+M"), ("Save the tutorial", "Ctrl+E"), ("Zoom a diagram", "Mouse wheel; double-click to reset")]
         QMessageBox.information(self, "Keyboard shortcuts", "<table cellpadding='4'>" + "".join(f"<tr><td>{a}</td><td><b>{b}</b></td></tr>" for a, b in rows) + "</table>")
 
     def show_about(self):
@@ -447,9 +478,14 @@ class Window(QMainWindow):
         left.addWidget(label("Draw anything.\nFold it from one square.", "h0"))
         left.addWidget(label("Sketch a stick figure or a shape and Foldwright works out the folds, then teaches you each one.", "soft"))
         left.addSpacing(8)
+        starts = []
         for text, slot, name in (("New stick figure", lambda: self.new_drawing("stick"), "go"), ("New shape", lambda: self.new_drawing("shape"), None),
                                  ("Open a drawing…", self.open_drawing, None)):
-            left.addWidget(button(text, slot, name))
+            starts.append(button(text, slot, name))
+            left.addWidget(starts[-1])
+        Bubble(starts[0], "Ctrl+N")
+        self._key(starts[1], "Ctrl+Shift+N")
+        Bubble(starts[2], "Ctrl+O")
         left.addSpacing(10)
         self.resume, col = card("WHERE YOU LEFT OFF")
         top = QHBoxLayout()
@@ -461,6 +497,7 @@ class Window(QMainWindow):
         col.addLayout(top)
         self.resume_btn = button("Continue", self._continue)
         col.addWidget(self.resume_btn)
+        self._key(self.resume_btn, "Return", "Enter")
         left.addWidget(self.resume)
         self.recent_card, col = card("RECENT FILES", spacing=2)
         self.recent_box = QVBoxLayout()
@@ -539,17 +576,25 @@ class Window(QMainWindow):
         rail.setContentsMargins(6, 8, 6, 8)
         self.tool_group = QButtonGroup(self)
 
+        rail.setSpacing(6)
+
         def add(b):
-            b.setFixedWidth(66)
+            b.setFixedWidth(68)
+            b.setProperty("keyed", True)                 # room above the icon for the bubble
             rail.addWidget(b)
             self.tools.append(b)
             return b
         for k, (t, m, icon, key, tip) in enumerate(TOOLS):
-            self.tool_group.addButton(add(tool(t, icon, lambda _=0, m=m: self.set_tool(m), check=True, tip=f"{tip}  ({key})")), k)
+            b = add(tool(t, icon, lambda _=0, m=m: self.set_tool(m), check=True, tip=f"{tip}  ({key})"))
+            self.tool_group.addButton(b, k)
+            self._key(b, key)
         rail.addStretch()
         self.undo_btn = add(tool("Undo", "undo", self.canvas.undo, tip="Undo  (Ctrl+Z)"))
         self.redo_btn = add(tool("Redo", "redo", self.canvas.redo, tip="Redo  (Ctrl+Y)"))
         self.clear_btn = add(tool("Clear", "trash", self.canvas.clear, tip="Remove everything. Undo brings it back."))
+        Bubble(self.undo_btn, "Ctrl+Z")
+        Bubble(self.redo_btn, "Ctrl+Y")
+        self._key(self.clear_btn, "Ctrl+Del")
         row.addWidget(rail_box)
 
         left = QVBoxLayout()
@@ -561,40 +606,47 @@ class Window(QMainWindow):
             self.mode_group.addButton(b, k)
             self.tools.append(b)
             modes.addWidget(b)
-        modes.addSpacing(12)
-        self.hint = label("", "soft")
-        modes.addWidget(self.hint, 1)
+            self._key(b, str(k + 1))
+        modes.addSpacing(10)
+        self.examples = QComboBox()
+        self.examples.setAccessibleName("Start from an example")
+        self.examples.activated.connect(self._example)
+        modes.addWidget(self.examples)
+        modes.addStretch()
+        self.name_edit = QLineEdit()
+        self.name_edit.setMaxLength(60)
+        self.name_edit.setFixedWidth(230)
+        self.name_edit.setPlaceholderText("Name your model")
+        self.name_edit.setAccessibleName("Name of your model")
+        self.name_edit.textEdited.connect(self._renamed)
+        modes.addWidget(self.name_edit)
         left.addLayout(modes)
         self.canvas.told.connect(self._hint)
         left.addWidget(self.canvas, 1)
+        below = QWidget(objectName="page")                 # a fixed height: the sheet must not move under the pencil
+        below.setFixedHeight(56)
+        words = QVBoxLayout(below)
+        words.setContentsMargins(2, 0, 0, 0)
+        words.setSpacing(1)
+        self.hint = label("")
+        self.hint.hide()
+        words.addWidget(self.hint)
         self.status = label("", "soft")
-        self.status.setMinimumHeight(38)
         self.status.setAlignment(Qt.AlignLeft | Qt.AlignTop)
-        left.addWidget(self.status)
+        words.addWidget(self.status, 1)
+        left.addWidget(below)
         row.addLayout(left, 1)
 
         side = QWidget(objectName="page")
         s = QVBoxLayout(side)
-        s.setContentsMargins(0, 0, 4, 0)
+        s.setContentsMargins(0, 6, 6, 0)
         s.setSpacing(10)
 
-        box, d = card("NAME OF YOUR MODEL")
-        self.name_edit = QLineEdit()
-        self.name_edit.setMaxLength(60)
-        self.name_edit.setPlaceholderText("For example: Shark")
-        self.name_edit.setAccessibleName("Name of your model")
-        self.name_edit.textEdited.connect(self._renamed)
-        d.addWidget(self.name_edit)
-        s.addWidget(box)
-
         box, d = card("YOUR FIGURE")
-        self.examples = QComboBox()
-        self.examples.setAccessibleName("Start from an example")
-        self.examples.activated.connect(self._example)
-        d.addWidget(self.examples)
         self.kind_box = QWidget()
         k = QVBoxLayout(self.kind_box)
-        k.setContentsMargins(0, 4, 0, 0)
+        k.setContentsMargins(0, 0, 0, 0)
+        k.setSpacing(8)
         k.addWidget(label("What are you drawing?", "small"))
         self.kind = QComboBox()
         self.kind.addItems(list(roles.KINDS.values()))
@@ -603,6 +655,7 @@ class Window(QMainWindow):
         k.addWidget(self.kind)
         self.tidy_btn = button("Tidy up my drawing", self._tidy, tip="Straightens the body, makes both halves match and gives straight legs a knee")
         k.addWidget(self.tidy_btn)
+        self._key(self.tidy_btn, "T")
         d.addWidget(self.kind_box)
 
         def slider(box, title, name, low, high, value):
@@ -615,11 +668,10 @@ class Window(QMainWindow):
             w.setValue(value)
             w.setAccessibleName(name)
             w.valueChanged.connect(self._drawing_changed)
-            col.addWidget(w)
             ends = QHBoxLayout()
-            ends.addWidget(label(low, "small"))
-            ends.addStretch()
-            ends.addWidget(label(high, "small"))
+            ends.addWidget(label(low, "small", wrap=False))
+            ends.addWidget(w, 1)
+            ends.addWidget(label(high, "small", wrap=False))
             col.addLayout(ends)
             return w
         self.detail_box = QWidget()
@@ -652,14 +704,18 @@ class Window(QMainWindow):
         self.custom.hide()
         d.addWidget(self.custom)
         colours = QHBoxLayout()
+        colours.setSpacing(10)
         self.front_btn = button("Front", lambda: self.pick_colour("front"), tip="Colour of the front of your paper")
         self.back_btn = button("Back", lambda: self.pick_colour("back"), tip="Colour of the back of your paper")
         colours.addWidget(self.front_btn)
         colours.addWidget(self.back_btn)
-        d.addLayout(colours)
-        self.one_colour = QCheckBox("Same colour on both sides")
+        self._key(self.front_btn, "C")
+        self._key(self.back_btn, "B")
+        self.one_colour = QCheckBox("One colour")
+        self.one_colour.setToolTip("The same colour on both sides of the paper")
         self.one_colour.toggled.connect(lambda _: (self._colours(), self._touch()))
-        d.addWidget(self.one_colour)
+        colours.addWidget(self.one_colour)
+        d.addLayout(colours)
         self.back_colour = QColor(draw.PAPER["back"])
         s.addWidget(box)
 
@@ -686,6 +742,7 @@ class Window(QMainWindow):
         self.sym_head.setIconSize(QSize(16, 16))
         self.tools.append(self.sym_head)
         d.addWidget(self.sym_head)
+        self._key(self.sym_head, "Y")
         self.sym_box = QWidget()
         y = QVBoxLayout(self.sym_box)
         y.setContentsMargins(0, 0, 0, 0)
@@ -702,6 +759,7 @@ class Window(QMainWindow):
         y.addWidget(self.axis)
         self.axis_btn = button("Draw the axis yourself", self._axis_click)
         y.addWidget(self.axis_btn)
+        self._key(self.axis_btn, "A")
         self.sym_box.hide()
         self.sym_head.toggled.connect(self.sym_box.setVisible)
         d.addWidget(self.sym_box)
@@ -722,6 +780,7 @@ class Window(QMainWindow):
         panel.addWidget(self.busy)
         self.find = button("Find ways to fold it", self.compute, "go", tip="Ctrl+Enter")
         panel.addWidget(self.find)
+        Bubble(self.find, "Ctrl+Enter")
         row.addLayout(panel)
         self.mode_group.button(0).setChecked(True)
         self.tool_group.button(0).setChecked(True)
@@ -849,6 +908,7 @@ class Window(QMainWindow):
             "symmetry": "Drag along the body to draw the axis of symmetry. Or click a limb to set its twin.",
             "label": "Click a limb to say what it is. Drag outwards from it to make it thicker, inwards to make it thinner.",
             "move": "Drag a joint.", "erase": "Click a limb or shape to remove it."}.get(self.canvas.tool, ""))
+        self.hint.setVisible(bool(self.hint.text()))
 
     def _example(self, _):
         t = self.examples.currentText()
@@ -1156,6 +1216,7 @@ class Window(QMainWindow):
         self.plans.append(plan)
         self.plans_unsaved = True
         b = Card(plan)
+        b.opened.connect(lambda: self.go(2))
         self.cards.addButton(b, k)
         self.card_box.insertWidget(k, b)
         if first:
@@ -1171,7 +1232,11 @@ class Window(QMainWindow):
         row.setContentsMargins(14, 14, 14, 14)
         row.setSpacing(14)
         left = QVBoxLayout()
-        left.addWidget(label("Ways to fold it", "h1"))
+        head = QHBoxLayout()
+        head.addWidget(label("Ways to fold it", "h1", wrap=False))
+        head.addStretch()
+        head.addWidget(label("↑ ↓ to choose", "small", wrap=False))
+        left.addLayout(head)
         self.note = label("Still working out more detailed options. This can take a minute; you can look around meanwhile.", "soft")
         self.note.hide()
         left.addWidget(self.note)
@@ -1191,34 +1256,57 @@ class Window(QMainWindow):
         self.easier_note.setFixedWidth(410)
         self.easier_note.hide()
         left.addWidget(self.easier_note)
+        both = QHBoxLayout()
+        both.setContentsMargins(0, 6, 6, 0)
+        both.setSpacing(12)
         self.easier_btn = button("Look for an easier version", self._easier,
                                  tip="Compares dozens of slightly different versions and keeps the one that folds best. Takes two or three minutes.")
-        left.addWidget(self.easier_btn)
+        both.addWidget(self.easier_btn)
+        self._key(self.easier_btn, "E")
         self.beginner_btn = button("Make a beginner version", self._beginner,
                                    tip="Big squares and fewer limbs, for a first try")
-        left.addWidget(self.beginner_btn)
+        both.addWidget(self.beginner_btn)
+        self._key(self.beginner_btn, "B")
+        left.addLayout(both)
         self.cards = QButtonGroup(self)
         self.cards.idClicked.connect(self.pick)
         row.addLayout(left)
         right = QVBoxLayout()
         bar = QHBoxLayout()
+        bar.setContentsMargins(0, 6, 6, 0)
         self.view_group = QButtonGroup(self)
         for k, t in enumerate(("Finished figure", "Crease pattern", "Folded base")):
             b = button(t, lambda _=0, k=k: self.preview(k), check=True)
             self.view_group.addButton(b, k)
             bar.addWidget(b)
+            bar.addSpacing(6)
+            self._key(b, str(k + 1))
         bar.addStretch()
-        bar.addWidget(button("Reset view", lambda: self.big.reset(), tip="Back to the angle of your drawing"))
+        reset = button("Reset view", lambda: self.big.reset(), tip="Back to the angle of your drawing")
+        bar.addWidget(reset)
+        self._key(reset, "R")
         right.addLayout(bar)
         self.big = Viewer()
         right.addWidget(self.big, 1)
         self.caption = label("", "soft")
         end = QHBoxLayout()
         end.addWidget(self.caption, 1)
-        end.addWidget(button("Start folding", lambda: self.go(2), "go"))
+        start = button("Start folding", lambda: self.go(2), "go")
+        end.addWidget(start)
+        self._key(start, "Return", "Enter")
+        for key, way in (("Up", -1), ("Down", 1)):
+            QShortcut(QKeySequence(key), page, lambda way=way: self._choose(way), context=Qt.WidgetWithChildrenShortcut)
         right.addLayout(end)
         row.addLayout(right, 1)
         return page
+
+    def _choose(self, way):
+        """The option above or below."""
+        k = self.cards.checkedId() + way
+        if 0 <= k < len(self.plans):
+            self.cards.button(k).setChecked(True)
+            self.pick(k)
+            self.card_area.ensureWidgetVisible(self.cards.button(k))
 
     def pick(self, k):
         self.plan = self.plans[k]
@@ -1276,18 +1364,26 @@ class Window(QMainWindow):
         self.steps.setTextElideMode(Qt.ElideRight)
         self.steps.currentRowChanged.connect(self.show_step)
         left.addWidget(self.steps, 1)
-        left.addWidget(button("Fold along (full screen)", self.fold_along,
-                              tip="One step at a time over the whole screen; the space bar moves on  (F11)"))
-        QShortcut(QKeySequence("F11"), page, activated=self.fold_along)
-        left.addWidget(button("Save model…", self.save_model, tip="All its files in one folder  (Ctrl+M)"))
-        save = button("Single files…")
+        along = button("Fold along (full screen)", self.fold_along, tip="One step at a time over the whole screen; the space bar moves on")
+        left.addSpacing(4)
+        left.addWidget(along)
+        self._key(along, "F11")
+        saves = QHBoxLayout()
+        saves.setSpacing(12)
+        saves.setContentsMargins(0, 4, 0, 0)
+        model = button("Save model…", self.save_model, tip="The tutorial, the templates and the drawing, in one folder")
+        saves.addWidget(model)
+        Bubble(model, "Ctrl+M")
+        save = button("One file…", tip="Just the tutorial, or just a template")
         menu = QMenu(save)
         menu.addAction("Tutorial (PDF)", lambda: self.export("tutorial"))
         self.save_template = menu.addAction("Full-size template to fold on (PDF)", lambda: self.export("template"))
         self.save_numbered = menu.addAction("Template coloured and numbered by step (PDF)", lambda: self.export("numbered"))
         self.save_fold = menu.addAction("Crease pattern for Origami Simulator (FOLD)", lambda: self.export("fold"))
         save.setMenu(menu)
-        left.addWidget(save)
+        saves.addWidget(save)
+        self._key(save, "O", do=save.showMenu)
+        left.addLayout(saves)
         row.addLayout(left)
         self.step_title = label("", "h1")
         self.stage = Viewer()
@@ -1307,7 +1403,8 @@ class Window(QMainWindow):
         nav = QVBoxLayout(self.nav)
         nav.setContentsMargins(0, 0, 0, 0)
         play = QHBoxLayout()
-        self.replay = button("Play again", lambda: self.stage.toggle(), tip="Space")
+        self.replay = button("Play again", lambda: self.stage.toggle(), tip="Play, pause, or start again")
+        self.replay.setMinimumWidth(112)
         self.scrub = QSlider(Qt.Horizontal)
         self.scrub.setRange(0, 1000)
         self.scrub.setSingleStep(10)
@@ -1320,14 +1417,18 @@ class Window(QMainWindow):
         self.speed.setCurrentIndex(2)
         self.speed.setAccessibleName("Animation speed")
         self.speed.currentIndexChanged.connect(self._speed_chosen)
+        play.setSpacing(12)
+        play.setContentsMargins(0, 6, 5, 0)
         play.addWidget(self.replay)
         play.addWidget(self.scrub, 1)
         play.addWidget(self.speed)
         nav.addLayout(play)
+        self._key(self.replay, "Space")
+        self._key(self.speed, "V", do=lambda: self.speed.setCurrentIndex((self.speed.currentIndex() + 1) % self.speed.count()))
         self.shown = QWidget(objectName="page")           # what to draw on the moving paper
         shown = QHBoxLayout(self.shown)
-        shown.setContentsMargins(2, 0, 0, 0)
-        shown.setSpacing(16)
+        shown.setContentsMargins(2, 8, 0, 0)
+        shown.setSpacing(30)
         for name, text, default, tip in (("lines", "Dashed fold lines", True, "The red and blue lines on the moving paper (L)"),
                                          ("fingers", "Fingers", False, "Two fingers showing where to pinch (F)")):
             box = QCheckBox(text)
@@ -1336,16 +1437,24 @@ class Window(QMainWindow):
             box.setCursor(Qt.PointingHandCursor)
             setattr(self.stage, name, box.isChecked())
             box.toggled.connect(lambda on, name=name: self._show_on_paper(name, on))
-            QShortcut(QKeySequence(name[0].upper()), page, activated=box.toggle)
             shown.addWidget(box)
+            self._key(box, name[0].upper())
         shown.addStretch(1)
         nav.addWidget(self.shown)
-        go = QHBoxLayout()
+        for w in (self.shown,):                           # keeps its place, so the picture doesn't jump between steps
+            keep = w.sizePolicy()
+            keep.setRetainSizeWhenHidden(True)
+            w.setSizePolicy(keep)
+        self.turn_bar = QWidget(objectName="page")
+        go = QHBoxLayout(self.turn_bar)
+        go.setContentsMargins(0, 6, 5, 0)
+        go.setSpacing(12)
         self.back = button("Back", lambda: self.move(-1), tip="Left arrow")
         self.next = button("Next step", self._next, "go", tip="Right arrow")
         go.addWidget(self.back)
         go.addWidget(self.next, 1)
-        nav.addLayout(go)
+        self._key(self.back, "Left", "←")
+        self._key(self.next, "Right", "→")
         self.fold_grid = QGridLayout()
         self.fold_grid.setHorizontalSpacing(14)
         row.addLayout(self.fold_grid, 1)
@@ -1408,7 +1517,7 @@ class Window(QMainWindow):
         if self.pages.currentIndex() == 2:
             self.progress[chosen] = [k, furthest]
             self._touch()
-        self.where.setText(f"STEP {k + 1} OF {n}")
+        self.where.setText(f"STEP {k + 1} OF {n}" + self._phase(k))
         self.done.setRange(0, max(1, n - 1))
         self.done.setValue(k)
         self.step_title.setText(s.title)
@@ -1418,6 +1527,13 @@ class Window(QMainWindow):
         self.next.setText("Next step" if k < n - 1 else "Save model…")
         self.stage.show_step(self.plan, s, self.pages.currentIndex() == 2)
 
+    def _phase(self, k):
+        """Which part of the work a step belongs to."""
+        closing = [i for i, s in enumerate(self.plan.steps) if s.kind == "collapse"]
+        if not closing:
+            return ""
+        return "  ·  " + ("THE GOAL" if k == 0 else "CREASING" if k < closing[0] else "CLOSING THE BASE" if k <= closing[-1] else "SHAPING")
+
     def _next(self):
         if self.index < self.steps.count() - 1:
             self.move(1)
@@ -1425,25 +1541,27 @@ class Window(QMainWindow):
             self.save_model()
 
     def _arrange(self, wide):
-        """Fold page: text beside the picture, or under it, whichever leaves the bigger picture."""
+        """Fold page: text beside the picture, or under it, whichever leaves the bigger picture.
+        The controls of the animation stay right under the picture either way."""
         if wide == self.wide:
             return
         self.wide, g = wide, self.fold_grid
-        for w in (self.step_title, self.stage, self.text_scroll, self.nav):
+        for w in (self.step_title, self.stage, self.text_scroll, self.nav, self.turn_bar):
             g.removeWidget(w)
-        for k in range(4):
+        for k in range(5):
             g.setRowStretch(k, 0)
-        self.text_scroll.setFixedHeight(130) if not wide else (self.text_scroll.setMinimumHeight(80), self.text_scroll.setMaximumHeight(16777215))
-        for w in (self.step_title, self.text_scroll, self.nav):
+        self.text_scroll.setFixedHeight(120) if not wide else (self.text_scroll.setMinimumHeight(80), self.text_scroll.setMaximumHeight(16777215))
+        for w in (self.step_title, self.text_scroll, self.turn_bar):
             w.setMinimumWidth(SIDE if wide else 0)
             w.setMaximumWidth(SIDE if wide else 16777215)
         if wide:
-            g.addWidget(self.stage, 0, 0, 3, 1)
-            for k, w in enumerate((self.step_title, self.text_scroll, self.nav)):
-                g.addWidget(w, k, 1)
+            g.addWidget(self.stage, 0, 0, 2, 1)
+            g.addWidget(self.nav, 2, 0)
+            for k, w in enumerate((self.step_title, self.text_scroll, self.turn_bar)):
+                g.addWidget(w, k, 1, Qt.AlignBottom if w is self.turn_bar else Qt.Alignment())
             g.setRowStretch(1, 1)
         else:
-            for k, w in enumerate((self.step_title, self.stage, self.text_scroll, self.nav)):
+            for k, w in enumerate((self.step_title, self.stage, self.nav, self.text_scroll, self.turn_bar)):
                 g.addWidget(w, k, 0)
             g.setRowStretch(1, 1)
         g.setColumnStretch(0, 1)
@@ -1451,7 +1569,7 @@ class Window(QMainWindow):
     def resizeEvent(self, e):
         super().resizeEvent(e)
         w, h = self.width() - 28 - 290 - 14, self.height() - 90
-        self._arrange(min(w - SIDE - 14, h) > min(w, h - 270))
+        self._arrange(min(w - SIDE - 14, h - 90) > min(w, h - 340))
 
     def _step_text(self, s):
         flat = s.kind == "sheet" or s.kind == "collapse" and not self.stage.turns()
@@ -1459,7 +1577,7 @@ class Window(QMainWindow):
                 "\n\nDrag the picture to look around it." if s.kind in ("collapse", "finish") else "")
         if s.kind == "collapse" and not flat:
             turn += " To follow it closely, choose Very slow, or drag the bar under the picture."
-        self.step_text.setText(s.text + turn)
+        self.step_text.setText(readable(s.text + turn))
 
     def move(self, d):
         k = self.index + d
@@ -1483,6 +1601,8 @@ class Window(QMainWindow):
             self.show_step(self.index)
         elif k == 0:
             self.canvas.setFocus()
+        elif k == 1:
+            self.big.setFocus()
 
     # -- files
     def export(self, what):

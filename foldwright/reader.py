@@ -98,6 +98,42 @@ def _square(mask, grey):
     return tuple(box)
 
 
+def _without_outline(plain, box):
+    """Take out grey that runs the whole length of one side, close to it: the paper's outline, not a fold."""
+    x0, y0, x1, y1 = box
+    band = max(6, int(.025 * (x1 - x0)))
+    out = plain.copy()
+    for flip in (False, True):
+        see, put = (plain.T, out.T) if flip else (plain, out)
+        lo, hi, a, b = (x0, x1, y0, y1) if not flip else (y0, y1, x0, x1)        # across, along
+        for edge in (a, b):
+            for at in range(max(0, edge - band), min(see.shape[0], edge + band + 1)):
+                if see[at, lo + band:hi - band].mean() > .8:
+                    put[max(0, at - 2):at + 3] = False
+    return out
+
+
+def _greys(mask, coloured, plain, larger):
+    """Add the grey lines that join the coloured ones.  Returns (mask, the pixels that are surely grey).
+
+    Only grey well away from any colour counts: the soft rim of a red or blue line is grey too.
+    """
+    rim = max(2, int(2 * larger))
+    core = plain & ~ndimage.binary_dilation(coloured, iterations=rim)
+    label, n = ndimage.label(core, structure=np.ones((3, 3)))
+    if not n:
+        return mask, core
+    ys, xs = np.nonzero(coloured)
+    long = max(8.0, .01 * max(np.ptp(xs), np.ptp(ys)))
+    near = ndimage.binary_dilation(mask, iterations=rim + 2)
+    joined = set(np.unique(label[near & core]).tolist())
+    boxes = ndimage.find_objects(label)
+    keep = [k + 1 for k, b in enumerate(boxes) if k + 1 in joined and max(b[0].stop - b[0].start, b[1].stop - b[1].start) >= long]
+    greys = np.isin(label, keep)
+    reach = max(rim + 1, int(round(4 * larger)) + 1)
+    return mask | (ndimage.binary_dilation(greys, iterations=reach, mask=plain) & plain), greys
+
+
 def _thickness(mask):
     d = ndimage.distance_transform_edt(mask)
     ridge = (d > 0) & (d >= ndimage.maximum_filter(d, 3) - 1e-9)
@@ -443,13 +479,22 @@ def read(rgb, box=None):
         # where a red and a blue line cross, the pixels are neither: take whatever is drawn right beside them
         near = ndimage.binary_dilation(mask, iterations=max(2, int(3 * larger)))
         paper = np.median(rgb[near & ~mask].astype(np.float32), axis=0)
-        mask = mask | (near & (np.abs(rgb.astype(np.float32) - paper).sum(2) > 110))
+        strength = np.abs(rgb.astype(np.float32) - paper).sum(2)
+        c = rgb.astype(np.int16)
+        other = (c[..., 1] - c[..., 2] > 40) & (10 * c[..., 1] > 7 * c[..., 0])      # yellow and green marks
+        mask = mask | (near & (strength > 110) & ~other)
     else:                                               # one colour of line: whatever stands out most
         stand = _contrast(grey, reach)
         if stand.sum() < 200:
             raise FigureError("I can't see any lines in this picture.")
         strength = np.abs(grey - ndimage.median_filter(grey, reach))
         mask = _largest(stand & (strength > .55 * np.percentile(strength[stand], 90)))
+        # where many lines cross, ink is most of the surroundings and nothing stands out: fill those in too
+        near = ndimage.binary_dilation(mask, iterations=max(2, int(3 * larger)))
+        paper = np.median(grey[near & ~mask])
+        ink = np.median(grey[mask])
+        if abs(ink - paper) > 60:
+            mask = mask | (near & ((grey - paper) / (ink - paper) > .55))
     if not mask.any():
         raise FigureError("I can't see any lines in this picture.")
     if box is None:
@@ -461,15 +506,21 @@ def read(rgb, box=None):
     paper = np.zeros_like(mask)
     paper[max(0, y0 - 3):y1 + 4, max(0, x0 - 3):x1 + 4] = True
     mask = mask & paper
-    if not colour:                                      # the outline of the paper is not a fold
-        inner = np.zeros_like(mask)
-        inner[y0 + 4:y1 - 3, x0 + 4:x1 - 3] = True
+    inner = np.zeros_like(mask)
+    inner[y0 + 4:y1 - 3, x0 + 4:x1 - 3] = True
+    if colour:
+        # grey or black lines: folds that aren't said to be mountain or valley.  They are about as clear as the
+        # red and blue ones (a background grid is much fainter), and they join on to them.  The outline is not one.
+        plain = (np.ptp(rgb.astype(np.int16), axis=2) < 48) & (strength > .45 * np.median(strength[red | blue]))
+        mask, greys = _greys(mask, red | blue, _without_outline(plain, box) & inner, larger)
+    else:                                               # the outline of the paper is not a fold
         mask = mask & inner
     found, thick = _lines(mask, size)
     if not found:
         raise FigureError("I can't find straight fold lines in this picture.")
     image = np.full(mask.shape, -1, np.int8)
     if colour:
+        image[greys] = INK                              # grey must not borrow a neighbour's colour
         image[red] = RED
         image[blue] = BLUE
     else:

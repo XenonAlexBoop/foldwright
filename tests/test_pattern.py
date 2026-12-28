@@ -124,6 +124,61 @@ except engine.FigureError:
     check(True, "an empty picture is refused")
 
 
+# -- without a grid: the bases of older origami, with lines at multiples of 22.5 degrees
+q = .5 * (math.sqrt(2) - 1)
+left, right, low, high, mid = (q, .5), (1 - q, .5), (.5, q), (.5, 1 - q), (.5, .5)
+bird = [((0, 0), (1, 1)), ((1, 0), (0, 1)),
+        ((0, .5), left), (left, mid), (mid, right), (right, (1, .5)),
+        ((.5, 0), low), (low, mid), (mid, high), (high, (.5, 1)),
+        ((0, 0), low), ((0, 0), left), ((1, 0), low), ((1, 0), right),
+        ((1, 1), right), ((1, 1), high), ((0, 1), high), ((0, 1), left),
+        (left, low), (low, right), (right, high), (high, left)]
+diamond = [((0, .5), (.5, 1)), ((.5, 1), (1, .5)), ((1, .5), (.5, 0)), ((.5, 0), (0, .5))]
+
+
+def precreased(grey):
+    return Pattern([(a, b, "M" if i % 3 else "V") for i, (a, b) in enumerate(bird)] + [(a, b, "U") for a, b in grey])
+
+
+def rounded(pattern, colour=True):
+    P = pattern.points
+    return {(*sorted([tuple(np.round(P[a], 2).tolist()), tuple(np.round(P[b], 2).tolist())]), mv if colour else "")
+            for a, b, mv in pattern.edges if mv != "B"}
+
+
+def lines_picture(pattern, mono=False, side=900):
+    image = QImage(side + 100, side + 100, QImage.Format_RGB888)
+    image.fill(QColor("#ffffff"))
+    p = QPainter(image)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(QPen(QColor("#000000"), 3))
+    p.drawRect(QRectF(50, 50, side, side))
+    for a, b, mv in pattern.segments():
+        p.setPen(QPen(QColor("#111111" if mono else {"M": "#e03020", "V": "#2060d0", "U": "#999999"}[mv]), 2.4))
+        p.drawLine(QPointF(50 + side * a[0], 50 + side * (1 - a[1])), QPointF(50 + side * b[0], 50 + side * (1 - b[1])))
+    p.end()
+    return image
+
+
+for name, pattern, mono in (("with grey precreases", precreased(diamond), False),
+                            ("in black only", Pattern([(a, b, "U") for a, b in bird]), True)):
+    got = reader.read(picture_array(lines_picture(pattern, mono))).pattern
+    a, b = rounded(pattern, not mono), rounded(got, not mono)
+    check(a == b and not got.grid, f"a pattern without a grid, {name}: {len(a & b)}/{len(a)} folds, {len(b - a)} extra")
+
+
+def solve(pattern):
+    return find_plans(dict(mode="pattern", pattern=pattern, paper=(20, 20), one_colour=False))
+
+
+plan = solve(Pattern([(a, b, "M") for a, b in bird]))[0]
+check(plan.solved and plan.solved.changed > 0 and "turned" in plan.why,
+      f"colours that can't all be right are hints: {plan.solved and plan.solved.changed} folds turned")
+t = math.tan(math.pi / 8)
+kite = solve(Pattern([((0, 0), (1, t), "V"), ((0, 0), (t, 1), "V"), ((0, 0), (1, 1), "U")]))
+check(kite[0].solved and len(kite[0].pattern) == 2 and any(p.title == "Grey lines folded too" for p in kite),
+      "a grey precrease is left unfolded, with the other way offered too")
+
 # -- in the window
 def wait(w):
     while w.worker is not None or w.searching:

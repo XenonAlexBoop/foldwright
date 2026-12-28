@@ -342,13 +342,31 @@ def exact(pattern, slack=None):
     slack: how far a point may be from where it is meant to be, as a share of the side.
     """
     slack = slack or .006
-    g = pattern.grid or on_grid(pattern.points)
-    if g:
-        snapped = Pattern([(tuple(np.round(np.array(p) * g) / g), tuple(np.round(np.array(q) * g) / g), mv)
-                           for p, q, mv in pattern.segments()], g)
-        if _trouble(snapped) <= _trouble(pattern):
-            return snapped
-    return _solve_angles(pattern, slack)
+    g = pattern.grid or (0 if _eighths(pattern) else on_grid(pattern.points))
+    if not g:
+        return _solve_angles(pattern, slack)
+    snapped = Pattern([(tuple(np.round(np.array(p) * g) / g), tuple(np.round(np.array(q) * g) / g), mv)
+                       for p, q, mv in pattern.segments()], g)
+    if not _trouble(snapped):
+        return snapped
+    # A fine grid lies close to any point, so a pattern that has none (22.5 degree folding) can seem to be on
+    # one.  Making the angles add up shows which it is.
+    angled = _solve_angles(pattern, slack)
+    off = np.abs(pattern.points * g - np.round(pattern.points * g)).max()
+    if _trouble(snapped) < _trouble(angled) or (_trouble(snapped) == _trouble(angled) and off <= .12):
+        return snapped
+    return angled
+
+
+def _eighths(pattern):
+    """Is this 22.5 degree folding?  Then its points lie on no grid, however close one may seem."""
+    E = np.array([(a, b) for a, b, mv in pattern.edges if mv != "B"])
+    if not len(E):
+        return False
+    D = pattern.points[E[:, 1]] - pattern.points[E[:, 0]]
+    turn = np.degrees(np.arctan2(D[:, 1], D[:, 0])) % 45
+    length = np.linalg.norm(D, axis=1)
+    return float(length[np.abs(turn - 22.5) < 1.2].sum()) > .06 * float(length.sum())
 
 
 def _trouble(pattern):

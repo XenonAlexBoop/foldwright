@@ -48,6 +48,11 @@ def lines_of(pattern):
     return out
 
 
+def broken(pattern):
+    """The points where the lines themselves are wrong, so that no choice of mountain and valley would help."""
+    return [q for q in pattern.problems() if q[1] in ("end", "odd", "angles")]
+
+
 def repair(pattern):
     """The pattern with a line added at every point that lacks one: (pattern, how many were added)."""
     added = 0
@@ -338,14 +343,26 @@ def find_plans(job, progress=None, found=None):
         except FigureError as e:
             return None, str(e)
 
-    problems = pattern.problems()
     ways = lambda p: (["grid"] if p.grid in (4, 8, 16, 32) else []) + ["print", "ruler"]
-    solved = None
-    if not problems:
+    solved, left_flat, everything = None, 0, None
+    # Grey lines may be folds, or only creases that stay open.  If red and blue alone already make sense,
+    # they are taken to stay open (and folding them too is offered as well); otherwise they are folds.
+    bare = Pattern([s for s in pattern.segments() if s[2] != "U"], pattern.grid)
+    if 0 < len(bare) < len(pattern) and not bare.problems():
+        solved, _ = attempt(bare)
+        if solved:
+            if not broken(pattern):
+                everything, _ = attempt(pattern, patience=10.0)
+            left_flat, pattern = len(pattern) - len(bare), bare
+    if solved is None and not broken(pattern):          # colours that don't add up are for the solver to sort out
         solved, why = attempt(pattern)
+    if solved is None and 0 < len(bare) < len(pattern) and not broken(bare):
+        solved, _ = attempt(bare)
+        if solved:
+            left_flat, pattern = len(pattern) - len(bare), bare
     if solved is None:
         fixed, added = repair(pattern)
-        if added and not fixed.problems():
+        if added and not broken(fixed):
             got, _ = attempt(fixed)
             if got:
                 add(f"With {added} line{'s' * (added != 1)} added", ways(fixed)[0], got.pattern, got,
@@ -353,9 +370,17 @@ def find_plans(job, progress=None, found=None):
         add("As the picture has it", "print", pattern, None,
             note="Can't be checked or previewed as it is. Fix the marked points for a full guide.")
         return plans
+    said = []
+    if solved.changed:
+        said.append(f"{solved.changed} fold{'s' * (solved.changed != 1)} turned from the picture's colour, so it lies flat.")
+    if left_flat:
+        said.append("Grey lines left unfolded.")
     for way in ways(solved.pattern):
-        add(WAYS[way][0], way, solved.pattern, solved)
+        add(WAYS[way][0], way, solved.pattern, solved, note=" ".join(said))
     first = ways(solved.pattern)[0]
+    if everything:
+        add("Grey lines folded too", ways(everything.pattern)[0], everything.pattern, everything,
+            note="If the grey lines in your picture are folds and not only creases.")
     other, _ = attempt(pattern, outside="back", patience=10.0)
     if other and solved.front - other.front > .08:
         add("Layers the other way", first, other.pattern, other, note="The same folds, stacked so that more of the back colour shows.")

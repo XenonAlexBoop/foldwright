@@ -19,6 +19,7 @@ from .pattern import planarize, trace
 
 LIMIT, WIDE = 4000, 3
 MOST = 60_000               # unknowns; past this it would take far too long
+TURNS = 80                  # up to this many folds turned, the fewest possible is searched for
 
 
 def _inside(points, poly):
@@ -141,6 +142,28 @@ class Stack:
                 return None
         return False
 
+    def _holds(self, lit):
+        a, b = self.pair[abs(lit)]
+        return bool(self.over[a, b]) == (lit > 0)
+
+    def _fewest(self, wishes, until):
+        """A layer order that goes against as few of the wishes as can be: the wishes it keeps, or None.
+
+        A counter is added to the solver ("more than k wishes broken"), and k is raised until it works.
+        """
+        from pysat.card import ITotalizer
+        most = min(len(wishes), TURNS)
+        counter = ITotalizer([-w for w in wishes], ubound=most, top_id=max(self.count, self.S.nof_vars()) + 1)
+        for clause in counter.cnf.clauses:
+            self.S.add_clause(clause)
+        for k in range(1, min(most, len(counter.rhs))):
+            done = self._solve([-counter.rhs[k]], until)
+            if done:
+                return [w for w in wishes if self._holds(w)]
+            if done is None:
+                break
+        return None
+
     def solve(self, directions, outside=None, patience=20.0):
         """directions: "M", "V" or "U" per crease.  outside: "front" or "back", the side of the paper to show
         as much as possible.
@@ -153,7 +176,15 @@ class Stack:
             if lit and mv in ("M", "V"):
                 want[lit if mv == "M" else -lit] = k
         assume, dropped = list(want), []
-        while True:
+        above = np.argwhere(self.var > 0)
+        self.pair = {int(self.var[a, b]): (int(a), int(b)) for a, b in above}
+        if not self._solve(assume, until):              # the directions as given can't all be so
+            if self._solve([], until) is False:
+                raise FigureError("No order of the layers lets this pattern fold flat. Check for a missing or extra line.")
+            kept = self._fewest(assume, until)
+            if kept is not None:
+                assume, dropped = kept, [k for lit, k in want.items() if lit not in set(kept)]
+        while True:                                     # (or, if that took too long, give up wishes one clash at a time)
             done = self._solve(assume, until)
             if done:
                 break

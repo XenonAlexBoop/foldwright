@@ -27,7 +27,7 @@ from .pattern import Pattern
 from .planner import (GRIDS, SMALLEST, beginner_plan, find_plans, fitting_grid, grow_tree, ladder, read_drawing, suggested,   # noqa: F401
                       tree_levels)
 from .subjects import SUBJECTS
-from .patternplan import PatternPlan
+from .patternplan import PatternPlan, broken
 from .tutorial import OutlinePlan, Step
 from .views import Card, Gallery, Improver, Viewer, Worker, figure_picture
 from .widgets import Bubble, button, card, label, readable, restyle, tool
@@ -1031,6 +1031,9 @@ class Window(QMainWindow):
         n, bad = len(c.pattern), len(c.problems) if len(c.pattern) else 0
         if not n:
             text, name = "Nothing here yet. Draw folds, or open a picture of a crease pattern.", "soft"
+        elif bad and not broken(c.pattern):
+            text, name = (f"{n} folds. At {bad} point{'s' * (bad != 1)} (orange) the red and blue don't add up. That happens in many "
+                          "pictures: when you continue, the app turns as few folds as it needs."), "soft"
         elif bad:
             text, name = (f"{n} folds. {bad} point{'s' * (bad != 1)} can't lie flat yet, marked in orange: hover one to see why. "
                           "If it was read from a picture, a larger screenshot often reads better."), "error"

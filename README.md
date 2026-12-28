@@ -141,3 +141,7 @@ For drawn shapes it first finds the centre lines of the shape and treats those a
 ## Files
 
 `foldwright/engine.py` reading the drawing · `grid.py` placement and creases · `layers.py` stacking check · `shapes.py` outlines · `pattern.py` crease patterns · `reader.py` reading one from a picture · `stacking.py` its layers · `patternplan.py` its steps · `editor.py` its drawing sheet · `symmetry.py` axis and pairs · `parts.py` separate outlines and thickness · `roles.py` what each limb is · `subjects.py` drawings to start from · `model.py` finished figure · `simulate.py` folding animation · `figure.py` drawing · `tutorial.py` steps · `draw.py` pictures and PDFs · `table.py` the folding pictures · `follow.py` the full-screen steps · `background.py` the simulation's own process and what it keeps · `update.py` updates · `planner.py` choosing how to fold · `app.py` window · `canvas.py` the drawing sheet · `views.py` pictures and cards · `theme.py` light and dark · `store.py` what is remembered · `library.py` saving a finished model · `tests/` checks
+
+## Credits
+
+Idea, direction and testing by [XenonAlexBoop](https://github.com/XenonAlexBoop). Built with [Claude](https://claude.ai), an AI model by Anthropic.

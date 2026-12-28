@@ -25,7 +25,7 @@ def files(folder, name, plan):
     """{kind: path} of what will be written.  An outline fold has no crease pattern to print or export."""
     folder = Path(folder)
     out = {"drawing": folder / f"{name}.foldwright", "tutorial": folder / f"{name} tutorial.pdf"}
-    if plan.model is not None:
+    if plan.printable:
         out["template"] = folder / f"{name} template.pdf"
         out["numbered"] = folder / f"{name} template by steps.pdf"
         out["fold"] = folder / f"{name}.fold"

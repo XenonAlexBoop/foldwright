@@ -43,6 +43,9 @@ jobs:
       - name: Check undo, saving and remembering
         if: runner.os == 'Windows'
         run: python tests/test_app.py
+      - name: Check crease patterns
+        if: runner.os == 'Windows'
+        run: python tests/test_pattern.py
 
       - name: Build the program and its installer (Windows)
         if: runner.os == 'Windows'
@@ -104,8 +107,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           v="v$(tr -d '[:space:]' < VERSION)"
+          title="Foldwright $v"
+          # 6.6.6 came out twice. The second has its own tag, so the first one stays as it was.
+          if [ "$v" = v6.6.6 ]; then v=v6.6.6-pattern; title="Foldwright v6.6.6 with crease patterns"; fi
           if [ "$RUNNER_OS" = Windows ]; then
-            gh release create "$v" "${{ matrix.file }}" --target "$GITHUB_SHA" --title "Foldwright $v" --notes "**Windows:** Foldwright-Setup.exe installs it, no administrator needed. **Mac:** AppleSilicon for M1 or newer, Intel for older Macs. **Linux:** Foldwright-Linux.tar.gz. Python is not needed."
+            gh release create "$v" "${{ matrix.file }}" --target "$GITHUB_SHA" --title "$title" --latest --notes "**Windows:** Foldwright-Setup.exe installs it, no administrator needed. **Mac:** AppleSilicon for M1 or newer, Intel for older Macs. **Linux:** Foldwright-Linux.tar.gz. Python is not needed."
           else
             for i in $(seq 200); do gh release view "$v" >/dev/null 2>&1 && break; sleep 20; done
             gh release upload "$v" "${{ matrix.file }}" --clobber

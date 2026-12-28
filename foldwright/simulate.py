@@ -145,7 +145,7 @@ class Mesh:
 
         def shape(i, j, k):
             area = _cross2(P[i], P[j], P[k])
-            if area <= 0:
+            if area <= 1e-7:
                 return None
             L = max(math.dist(P[i], P[j]), math.dist(P[j], P[k]), math.dist(P[k], P[i]))
             return area / L ** 2
@@ -504,13 +504,15 @@ class Parts:
     flat sheet instead, and the next one carries on from the last that worked.
     """
 
-    def __init__(self, g):
-        try:
-            self.mesh = Mesh(g)
-        except ValueError:                              # a facet with a hole in it
-            self.mesh = Mesh(g, False)
-        mesh = self.mesh
-        self.parts = stages.split(g, mesh)
+    def __init__(self, g=None, mesh=None, parts=None):
+        """g: a GridPattern; or else the mesh and the parts, for a pattern that isn't one."""
+        if mesh is None:
+            try:
+                mesh = Mesh(g)
+            except ValueError:                          # a facet with a hole in it
+                mesh = Mesh(g, False)
+        self.mesh = mesh
+        self.parts = stages.split(g, mesh) if parts is None else parts
         self.contact = self.name = None
         N = len(mesh.verts)
         self.flat = np.c_[mesh.flat - mesh.flat.mean(0), np.zeros(N)]

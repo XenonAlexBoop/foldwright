@@ -161,7 +161,25 @@ def _draw(p, name, c):
     def dot(x, y, r=2.0):
         p.drawEllipse(QPointF(x, y), r, r)
 
-    if name == "pencil":
+    if name in ("mountain", "valley"):
+        p.setPen(QPen(c, 2.2, Qt.DashDotLine if name == "mountain" else Qt.DashLine, Qt.FlatCap))
+        line((3, 12), (21, 12))
+        p.setPen(QPen(c, 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        line((8, 8), (12, 4), (16, 8)) if name == "mountain" else line((8, 16), (12, 20), (16, 16))
+    elif name == "swap":
+        line((4, 9), (19, 9))
+        line((15, 5), (19, 9), (15, 13))
+        line((20, 16), (5, 16))
+        line((9, 12), (5, 16), (9, 20))
+    elif name == "frame":
+        line((7, 3), (7, 17), (21, 17))
+        line((3, 7), (17, 7), (17, 21))
+    elif name == "pattern":
+        line((4, 4), (20, 4), (20, 20), (4, 20), (4, 4))
+        line((4, 4), (20, 20))
+        line((20, 4), (4, 20))
+        line((12, 4), (12, 20))
+    elif name == "pencil":
         line((4, 20), (5, 15.5), (16, 4.5), (19.5, 8), (8.5, 19), (4, 20))
         line((14, 6.5), (17.5, 10))
     elif name == "move":

@@ -330,8 +330,9 @@ def pattern_part(p, rect, plan, i, u=1.0):
             else:
                 p.setPen(pen(INK if old[k] else faint, (1.3 if old[k] else 1.0) * u))
             p.drawLine(fr(a), fr(b))
-    _numbers(p, fr, G, 1, u)
-    for j, n in enumerate(plan.tree.leaves):
+    if plan.gridded:
+        _numbers(p, fr, G, 1, u)
+    for j, n in enumerate(plan.tree.leaves if plan.tree else ()):
         _chip(p, fr(plan.g.points[j]), plan.letter[n], u, INK, WHITE)
 
 
@@ -638,6 +639,9 @@ def step(p, rect, plan, s, u=1.0, t=1.0, spin=None):
         square(p, rect, plan, u)
     elif s.kind == "layers":
         layers(p, rect, plan, d, u)
+    elif s.kind in ("cp", "flat"):
+        from . import patternplan
+        patternplan.step(p, rect, plan, s, u)
     elif s.kind == "collapse" and plan.part(d["part"])["ok"]:
         from . import table
         table.picture(p, rect, plan, d["part"], t, spin, u)
@@ -807,7 +811,7 @@ def save_template(path, plan, numbers=False):
         if numbers:
             _tint_steps(p, fr, plan)
         p.setPen(pen(LINE, .12 * mm))
-        for q in range(1, G):
+        for q in range(1, G if plan.gridded else 1):
             p.drawLine(fr((q, 0)), fr((q, G)))
             p.drawLine(fr((0, q)), fr((G, q)))
         p.setPen(pen(INK, .25 * mm))
@@ -820,7 +824,8 @@ def save_template(path, plan, numbers=False):
         font(p, 3 * mm)
         p.drawText(QRectF(x0, y0 + (H + 2) * mm, W * mm, 12 * mm), Qt.TextWordWrap,
                    f"Print at 100% (not “fit to page”). The outer square must measure {plan.paper_cm[0]:g} × {plan.paper_cm[1]:g} cm. "
-                   "Red dash-dot: mountain. Blue dashed: valley. Grey grid lines stay flat."
+                   "Red dash-dot: mountain. Blue dashed: valley."
+                   + (" Grey grid lines stay flat." if plan.gridded else "")
                    + (" Each colour is one step of closing the base; the number is that step in the tutorial." if numbers else ""))
     finally:
         p.end()
@@ -829,6 +834,10 @@ def save_template(path, plan, numbers=False):
 
 def save_fold(path, plan):
     """The crease pattern in the open FOLD format (opens in Origami Simulator)."""
+    if hasattr(plan, "fold_data"):
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(plan.fold_data(), f)
+        return
     g = plan.g
     V = sorted({v for tri in g.tris for v in tri})
     ix = {v: k for k, v in enumerate(V)}

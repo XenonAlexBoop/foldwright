@@ -29,6 +29,9 @@ def join(words):
 
 class Plan:
     G = 8
+    animated = False            # is there a closing to watch?
+    printable = False           # is there a crease pattern to print and export?
+    gridded = True              # do the folds sit on a G x G grid?
 
     def __init__(self, paper_cm):
         self.sheet = paper_cm
@@ -97,7 +100,63 @@ class OutlinePlan(Plan):
         return sum(abs(d[0] * (v - p)[1] - d[1] * (v - p)[0]) for v in (a, b))
 
 
-class GridPlan(Plan):
+class Closing:
+    """A plan whose base is closed in simulation: its sheet is `sim`, its parts are steps of kind "collapse"."""
+    animated = True
+    _frames = None
+
+    @property
+    def moving(self):
+        """Has all of the folding been simulated?"""
+        return self._frames is not None
+
+    def frames(self, stop=lambda: False, on_part=None):
+        """Simulate every part of the closing and say how it went: the mesh, or None if interrupted."""
+        while self._frames is None:
+            made = len(self.sim.done)
+            if made < len(self.sim.parts):
+                if self.part(made, stop) is None:
+                    return None
+                if on_part:
+                    on_part()
+                continue
+            done, mesh = self.sim.done, self.sim.mesh
+            mesh.shut = float(np.mean([d["shut"] for d in done]))           # how far the parts close,
+            mesh.worst, mesh.strain = min(d["shut"] for d in done), max(d["strain"] for d in done)  # and the hardest one
+            self._frames = mesh
+        return self._frames
+
+    def ready(self, part):
+        """Is there something to animate yet for this part?"""
+        return len(self.sim.done) > part
+
+    def part(self, i, stop=lambda: False):
+        """The simulated closing of part i: shapes, times, ok and so on.  Works them out if need be."""
+        while len(self.sim.done) <= i:
+            if stop() or not self.sim.make(stop):
+                return None
+            self._note(len(self.sim.done) - 1)
+        return self.sim.done[i]
+
+    def _note(self, i):
+        """Add to the step what only the simulation can tell."""
+        step = next(s for s in self.steps if s.kind == "collapse" and s.data["part"] == i)
+        made = self.sim.done[i]
+        if not made["ok"]:
+            step.text += ("\n\nThe simulation couldn't close this part by itself, so there is no movement to show. The picture shows the "
+                          "creases to fold. Take it slowly, a few creases at a time.")
+        elif made["alone"]:
+            step.text += ("\n\nThis one is too tight for the simulation to fold on top of the others, so its picture starts from a flat "
+                          "sheet. On your paper, keep the earlier folds.")
+            if made["twin"]:
+                step.text += " The two sides are mirror images: the picture shows one. Then do the other the same way."
+        elif any(d["alone"] for d in self.sim.done[:i]):
+            step.text += "\n\nThe folds from the steps shown on a flat sheet are not in this picture. Keep them on your paper."
+
+
+class GridPlan(Closing, Plan):
+    printable = True
+
     def __init__(self, g, scale, paper_cm, level, flip=(), one_colour=False):
         self.G = g.G
         super().__init__(paper_cm)
@@ -125,7 +184,7 @@ class GridPlan(Plan):
         self.region = [g.limb_of(k) for k in range(len(g.tris))]
         kept = np.array([m.short.get(k, g.cells[k]) / 2 for k in range(len(t.limbs))])
         self.match = 1 - np.abs(kept - drawn).sum() / max(kept.sum(), drawn.sum())
-        self._shapes, self._frames = {}, None
+        self._shapes = {}
         pts = self.shape()[0].reshape(-1, 3)
         self.size = float(max(np.ptp(pts[:, 0]), np.ptp(pts[:, 1]))) * self.cell
         where = {"diagonal": "corner to corner", "book": "edge to edge", None: "none"}[self.axis]
@@ -161,27 +220,6 @@ class GridPlan(Plan):
     def comfortable(self):
         """The side of a sheet, in cm, whose squares are easy to handle."""
         return 5 * math.ceil(self.G * 1.5 / 5)
-
-    @property
-    def moving(self):
-        """Has all of the folding been simulated?"""
-        return self._frames is not None
-
-    def frames(self, stop=lambda: False, on_part=None):
-        """Simulate every part of the closing and say how it went: the mesh, or None if interrupted."""
-        while self._frames is None:
-            made = len(self.sim.done)
-            if made < len(self.sim.parts):
-                if self.part(made, stop) is None:
-                    return None
-                if on_part:
-                    on_part()
-                continue
-            done, mesh = self.sim.done, self.sim.mesh
-            mesh.shut = float(np.mean([d["shut"] for d in done]))           # how far the parts close,
-            mesh.worst, mesh.strain = min(d["shut"] for d in done), max(d["strain"] for d in done)  # and the hardest one
-            self._frames = mesh
-        return self._frames
 
     def shape(self, done=None, slim=2.0):
         """The folded paper after `done` bends (kept, since drawing asks for it again and again)."""
@@ -269,33 +307,6 @@ class GridPlan(Plan):
                             "is as narrow as in the picture. Then press it flat.\n\nIf a spot resists, open it and look for a crease "
                             "that points the wrong way.", "finish", {"done": 0, "slim": 0.0}))
         return out
-
-    def ready(self, part):
-        """Is there something to animate yet for this part?"""
-        return len(self.sim.done) > part
-
-    def part(self, i, stop=lambda: False):
-        """The simulated closing of part i: shapes, times, ok and so on.  Works them out if need be."""
-        while len(self.sim.done) <= i:
-            if stop() or not self.sim.make(stop):
-                return None
-            self._note(len(self.sim.done) - 1)
-        return self.sim.done[i]
-
-    def _note(self, i):
-        """Add to the step what only the simulation can tell."""
-        step = next(s for s in self.steps if s.kind == "collapse" and s.data["part"] == i)
-        made = self.sim.done[i]
-        if not made["ok"]:
-            step.text += ("\n\nThe simulation couldn't close this part by itself, so there is no movement to show. The picture shows the "
-                          "creases to fold. Take it slowly, a few creases at a time.")
-        elif made["alone"]:
-            step.text += ("\n\nThis one is too tight for the simulation to fold on top of the others, so its picture starts from a flat "
-                          "sheet. On your paper, keep the earlier folds.")
-            if made["twin"]:
-                step.text += " The two sides are mirror images: the picture shows one. Then do the other the same way."
-        elif any(d["alone"] for d in self.sim.done[:i]):
-            step.text += "\n\nThe folds from the steps shown on a flat sheet are not in this picture. Keep them on your paper."
 
     # -- steps
     def _steps(self):

@@ -60,9 +60,10 @@ With [Python 3.10 or newer](https://www.python.org/downloads/), [download the so
 |---|---|---|
 | ![Draw screen](docs/img/step-draw.png) | ![Choose screen](docs/img/step-choose.png) | ![Fold screen](docs/img/step-fold.png) |
 
-1. **Draw.** A new drawing starts with the name of your model; you can change it at any time in the box on the right. Then draw it, in one of two ways:
+1. **Draw.** A new drawing starts with the name of your model; you can change it at any time in the box on the right. Then draw it, in one of three ways:
    - *Stick figure:* each stroke is a limb and a circle is a head. The *Body thickness* slider sets how chunky it gets. The app guesses what every limb is (head, leg, wing, abdomen, branch...) and shows on your drawing how thick each one will be. Right-click a limb to correct it, or use the *Label* tool and drag its edge.
    - *Shape:* draw the body, each leg, each fin and the tail as separate outlines. They may overlap. The app uses their real thickness.
+   - *Pattern:* for a crease pattern you already have. Open a screenshot or a saved picture of one (Ctrl+I, Ctrl+V, or drop the file on the window) and the app reads its fold lines; red is mountain, blue is valley. Or draw the lines yourself on a grid, mirrored if you like. Points that can't lie flat are marked in orange, with a missing line suggested where there is one. Then choose how to get the creases onto the paper (a folded grid, a printed pattern, or ruler and pencil) and follow the steps.
 
    The app marks the axis of symmetry and gives both limbs of a pair the same number. If it guessed wrong, pick the *Symmetry* tool and drag a line along the body: that becomes the axis. Or click a limb to pair it with another one, make a mirrored copy, or keep it on the axis. You can also choose the front and back colour of your paper.
    *Tidy up my drawing* straightens the body, makes both halves match and gives straight legs a knee.
@@ -84,7 +85,10 @@ Every button carries a small bubble with its key. The bubbles can be switched of
 | Ctrl+N, Ctrl+O, Ctrl+S | new, open, save |
 | Ctrl+1, Ctrl+2, Ctrl+3 | Draw, Choose, Fold |
 | Ctrl+Z, Ctrl+Y, Ctrl+Del | undo, redo, clear |
+| 1, 2, 3 | stick figure, shape, crease pattern |
 | P, M, E, L, S | pencil, move, eraser, label, symmetry |
+| M, V, X, E, F | on a pattern: mountain, valley, flip, eraser, mark the paper in the picture |
+| Ctrl+I, Ctrl+V | open or paste a picture of a crease pattern |
 | Ctrl+Enter | find ways to fold it |
 | ↑, ↓, then Enter | choose a way to fold it and start |
 | →, ←, Space | next step, previous step, pause or play the animation |
@@ -117,8 +121,9 @@ For drawn shapes it first finds the centre lines of the shape and treats those a
 - You get the *base* in the pose you drew: the right limbs in about the right lengths. Rounding and expression are up to you.
 - Closing the base is the hardest part. The tutorial shows it a part at a time, simulated: layers can't pass through each other, though the paper may stretch a little, so your own paper will not look exactly like the picture. In real paper some neighbouring creases want to move together. On dense patterns (32 squares) some parts can't be folded on top of the earlier ones in simulation; those steps show their folds on a flat sheet and say so.
 - A limb can't be shorter than two grid squares. Smaller tips come out too long, and a step of the tutorial folds the extra inside. The card shows how close the lengths and the thickness are to your drawing.
+- A crease pattern gives only the flat base: the shaping afterwards comes from a photo of the model. Reading a picture works best on a sharp screenshot, seen straight on, with red and blue lines; a small picture reads with mistakes, which the app marks for you to fix. Please respect the designer's rights in patterns that aren't yours.
 - The maths ignores paper thickness. A 32 × 32 grid needs thin paper of about 35 cm or more. The maximum is 24 limb ends.
 
 ## Files
 
-`foldwright/engine.py` reading the drawing · `grid.py` placement and creases · `layers.py` stacking check · `shapes.py` outlines · `symmetry.py` axis and pairs · `parts.py` separate outlines and thickness · `roles.py` what each limb is · `subjects.py` drawings to start from · `model.py` finished figure · `simulate.py` folding animation · `figure.py` drawing · `tutorial.py` steps · `draw.py` pictures and PDFs · `table.py` the folding pictures · `follow.py` the full-screen steps · `background.py` the simulation's own process and what it keeps · `update.py` updates · `planner.py` choosing how to fold · `app.py` window · `canvas.py` the drawing sheet · `views.py` pictures and cards · `theme.py` light and dark · `store.py` what is remembered · `library.py` saving a finished model · `tests/` checks
+`foldwright/engine.py` reading the drawing · `grid.py` placement and creases · `layers.py` stacking check · `shapes.py` outlines · `pattern.py` crease patterns · `reader.py` reading one from a picture · `stacking.py` its layers · `patternplan.py` its steps · `editor.py` its drawing sheet · `symmetry.py` axis and pairs · `parts.py` separate outlines and thickness · `roles.py` what each limb is · `subjects.py` drawings to start from · `model.py` finished figure · `simulate.py` folding animation · `figure.py` drawing · `tutorial.py` steps · `draw.py` pictures and PDFs · `table.py` the folding pictures · `follow.py` the full-screen steps · `background.py` the simulation's own process and what it keeps · `update.py` updates · `planner.py` choosing how to fold · `app.py` window · `canvas.py` the drawing sheet · `views.py` pictures and cards · `theme.py` light and dark · `store.py` what is remembered · `library.py` saving a finished model · `tests/` checks

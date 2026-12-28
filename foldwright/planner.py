@@ -246,6 +246,9 @@ def easier_plan(job, say=lambda text: None, stop=lambda: False, patience=75.0, b
 
 def find_plans(job, progress=None, found=None):
     """All plans for a drawing.  `found` is called with each one as soon as it is ready."""
+    if job["mode"] == "pattern":                        # the folds are given: nothing to design
+        from . import patternplan
+        return patternplan.find_plans(job, progress, found)
     plans, problem = [], None
 
     def add(plan):

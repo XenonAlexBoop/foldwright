@@ -11,19 +11,23 @@ from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QSize, QStandardPaths, Qt, QTimer
-from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPixmap, QShortcut
+from PySide6.QtGui import QAction, QColor, QIcon, QImage, QImageReader, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
                                QDoubleSpinBox, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QLineEdit, QListWidget,
                                QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressBar, QScrollArea, QSlider,
                                QStackedWidget, QVBoxLayout, QWidget)
 
 from . import background, draw, engine, library, roles, store, theme, update
+from . import reader
 from .canvas import Canvas
+from .editor import PatternCanvas, picture_array
 from .figure import FIGURES, SHAPES, Figure
 from .follow import Follow
+from .pattern import Pattern
 from .planner import (GRIDS, SMALLEST, beginner_plan, find_plans, fitting_grid, grow_tree, ladder, read_drawing, suggested,   # noqa: F401
                       tree_levels)
 from .subjects import SUBJECTS
+from .patternplan import PatternPlan
 from .tutorial import OutlinePlan, Step
 from .views import Card, Gallery, Improver, Viewer, Worker, figure_picture
 from .widgets import Bubble, button, card, label, readable, restyle, tool
@@ -35,10 +39,17 @@ TOOLS = (("Pencil", "draw", "pencil", "P", "Draw a stroke"),
          ("Eraser", "erase", "eraser", "E", "Click a limb or shape to remove it"),
          ("Label", "label", "label", "L", "Say what each limb is, or drag it thicker"),
          ("Symmetry", "symmetry", "symmetry", "S", "Drag along the body to set the axis, or click a limb to set its twin"))
+PATTERN_TOOLS = (("Mountain", "mountain", "mountain", "M", "Draw mountain folds (red)"),
+                 ("Valley", "valley", "valley", "V", "Draw valley folds (blue)"),
+                 ("Flip", "swap", "swap", "X", "Click a line to turn mountain into valley, or back"),
+                 ("Eraser", "erase", "eraser", "E", "Click a line to remove it"),
+                 ("Paper", "frame", "frame", "F", "Read the picture again: drag from one corner of the paper to the other"))
+PICTURES = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 SPEEDS = (("Very slow", .15), ("Slow", .45), ("Normal speed", 1.0), ("Fast", 2.0))
 SIDE = 320                      # width of the text beside the picture
 HOME = 3                        # the start page; 0 is Draw, 1 Choose, 2 Fold
 FILES = "Foldwright drawing (*.foldwright *.json)"
+IMAGES = "Pictures (*.png *.jpg *.jpeg *.webp *.bmp *.gif)"
 SITE = "https://github.com/XenonAlexBoop/foldwright"
 
 
@@ -225,8 +236,8 @@ class Window(QMainWindow):
         self.model_action = self._action("Save model…", self.save_model, ["Ctrl+M"], m)
         self.export_action = self._action("Save the tutorial as PDF…", lambda: self.export("tutorial"), ["Ctrl+E"], m)
         m.addSeparator()
-        self.undo_action = self._action("Undo", self.canvas.undo, ["Ctrl+Z"], m)
-        self.redo_action = self._action("Redo", self.canvas.redo, ["Ctrl+Y", "Ctrl+Shift+Z"], m)
+        self.undo_action = self._action("Undo", lambda: self.board.undo(), ["Ctrl+Z"], m)
+        self.redo_action = self._action("Redo", lambda: self.board.redo(), ["Ctrl+Y", "Ctrl+Shift+Z"], m)
         m.addSeparator()
         looks = m.addMenu("Appearance")
         self.looks = {}
@@ -257,7 +268,8 @@ class Window(QMainWindow):
 
     def show_shortcuts(self):
         rows = [("New, open, save", "Ctrl+N, Ctrl+O, Ctrl+S"), ("Draw, Choose, Fold", "Ctrl+1, Ctrl+2, Ctrl+3"), ("Undo, redo, clear", "Ctrl+Z, Ctrl+Y, Ctrl+Del"),
-                ("Stick figure, shape", "1, 2"), ("Pencil, move, eraser, label, symmetry", "P, M, E, L, S"), ("Find ways to fold", "Ctrl+Enter"),
+                ("Stick figure, shape, crease pattern", "1, 2, 3"),
+                ("Crease pattern: mountain, valley, flip, eraser", "M, V, X, E"), ("Open or paste a picture", "Ctrl+I, Ctrl+V"), ("Pencil, move, eraser, label, symmetry", "P, M, E, L, S"), ("Find ways to fold", "Ctrl+Enter"),
                 ("Choose a way to fold it", "↑ and ↓, then Enter"), ("Next and previous step", "→ and ←"), ("Play, pause, play again", "Space"),
                 ("Speed, dashed lines, fingers", "V, L, F"), ("First and last step", "Home and End"), ("Fold along on the whole screen", "F11"),
                 ("Save model (all its files)", "Ctrl+M"), ("Save the tutorial", "Ctrl+E"), ("Zoom a diagram", "Mouse wheel; double-click to reset")]
@@ -364,6 +376,7 @@ class Window(QMainWindow):
             store.log("the last session could not be read")
             return
         self.canvas.forget()
+        self.paint.forget()
         self.path = s.get("path") if isinstance(s.get("path"), str) else None
         self.saved = s.get("saved")
         self.planned = s.get("planned")
@@ -480,7 +493,7 @@ class Window(QMainWindow):
         left.addSpacing(8)
         starts = []
         for text, slot, name in (("New stick figure", lambda: self.new_drawing("stick"), "go"), ("New shape", lambda: self.new_drawing("shape"), None),
-                                 ("Open a drawing…", self.open_drawing, None)):
+                                 ("Open a drawing…", self.open_drawing, None), ("Fold a crease pattern…", lambda: self.new_drawing("pattern"), None)):
             starts.append(button(text, slot, name))
             left.addWidget(starts[-1])
         Bubble(starts[0], "Ctrl+N")
@@ -520,7 +533,7 @@ class Window(QMainWindow):
     def _fill_home(self):
         if not hasattr(self, "resume"):
             return
-        c = self.canvas
+        c = self.board
         self.resume.setVisible(not c.empty())
         if not c.empty():
             name = self.name or (Path(self.path).stem if self.path else "Your drawing")
@@ -530,12 +543,12 @@ class Window(QMainWindow):
                 self.resume_text.setText(f"<b>{escape(name)}</b><br>{where}")
                 self.resume_btn.setText("Continue folding" if at else "See the ways to fold it")
             else:
-                self.resume_text.setText(f"<b>{escape(name)}</b><br>{'Stick figure' if c.mode == 'stick' else 'Shape'}")
+                self.resume_text.setText(f"<b>{escape(name)}</b><br>{dict(stick='Stick figure', shape='Shape', pattern='Crease pattern')[self.mode]}")
                 self.resume_btn.setText("Continue drawing")
-            if c.mode == "stick":
+            if self.mode == "stick":
                 self.resume_pic.setPixmap(figure_picture(c.figure, 84))
             else:
-                self.resume_pic.setPixmap(theme.icon("shape", size=64).pixmap(64, 64))
+                self.resume_pic.setPixmap(theme.icon(self.mode, size=64).pixmap(64, 64))
         while self.recent_box.count():
             w = self.recent_box.takeAt(0).widget()
             w.hide()
@@ -568,7 +581,11 @@ class Window(QMainWindow):
         row = QHBoxLayout(page)
         row.setContentsMargins(14, 14, 14, 14)
         row.setSpacing(14)
+        self.mode = "stick"
         self.canvas = Canvas()
+        self.paint = PatternCanvas()
+        self.paint.changed.connect(self._drawing_changed)
+        self.paint.told.connect(self._hint)
         self.canvas.changed.connect(self._drawing_changed)
         self.canvas.switched.connect(lambda m: self.set_mode(m))
 
@@ -588,10 +605,16 @@ class Window(QMainWindow):
             b = add(tool(t, icon, lambda _=0, m=m: self.set_tool(m), check=True, tip=f"{tip}  ({key})"))
             self.tool_group.addButton(b, k)
             self._key(b, key)
+        self.paint_group = QButtonGroup(self)
+        for k, (t, m, icon, key, tip) in enumerate(PATTERN_TOOLS):
+            b = add(tool(t, icon, lambda _=0, m=m: self.set_tool(m), check=True, tip=f"{tip}  ({key})"))
+            self.paint_group.addButton(b, k)
+            self._key(b, key)
+        self.paint_group.button(0).setChecked(True)
         rail.addStretch()
-        self.undo_btn = add(tool("Undo", "undo", self.canvas.undo, tip="Undo  (Ctrl+Z)"))
-        self.redo_btn = add(tool("Redo", "redo", self.canvas.redo, tip="Redo  (Ctrl+Y)"))
-        self.clear_btn = add(tool("Clear", "trash", self.canvas.clear, tip="Remove everything. Undo brings it back."))
+        self.undo_btn = add(tool("Undo", "undo", lambda: self.board.undo(), tip="Undo  (Ctrl+Z)"))
+        self.redo_btn = add(tool("Redo", "redo", lambda: self.board.redo(), tip="Redo  (Ctrl+Y)"))
+        self.clear_btn = add(tool("Clear", "trash", lambda: self.board.clear(), tip="Remove everything. Undo brings it back."))
         Bubble(self.undo_btn, "Ctrl+Z")
         Bubble(self.redo_btn, "Ctrl+Y")
         self._key(self.clear_btn, "Ctrl+Del")
@@ -601,7 +624,8 @@ class Window(QMainWindow):
         left.setSpacing(8)
         modes = QHBoxLayout()
         self.mode_group = QButtonGroup(self)
-        for k, (t, m, icon, tip) in enumerate((("Stick figure", "stick", "stick", "Each stroke is a limb"), ("Shape", "shape", "shape", "Draw outlines"))):
+        for k, (t, m, icon, tip) in enumerate((("Stick figure", "stick", "stick", "Each stroke is a limb"), ("Shape", "shape", "shape", "Draw outlines"),
+                                            ("Pattern", "pattern", "pattern", "Fold lines: draw them, or read them from a picture"))):
             b = tool(t, icon, lambda _=0, m=m: self.set_mode(m), check=True, tip=tip, under=False)
             self.mode_group.addButton(b, k)
             self.tools.append(b)
@@ -622,7 +646,10 @@ class Window(QMainWindow):
         modes.addWidget(self.name_edit)
         left.addLayout(modes)
         self.canvas.told.connect(self._hint)
-        left.addWidget(self.canvas, 1)
+        self.sheets = QStackedWidget()
+        self.sheets.addWidget(self.canvas)
+        self.sheets.addWidget(self.paint)
+        left.addWidget(self.sheets, 1)
         below = QWidget(objectName="page")                 # a fixed height: the sheet must not move under the pencil
         below.setFixedHeight(56)
         words = QVBoxLayout(below)
@@ -642,7 +669,37 @@ class Window(QMainWindow):
         s.setContentsMargins(0, 6, 6, 0)
         s.setSpacing(10)
 
+        box, d = card("CREASE PATTERN")
+        self.cp_card = box
+        d.addWidget(button("Open a picture…", self.open_picture, "go", tip="A screenshot or a saved image of a crease pattern"))
+        self._key(d.itemAt(d.count() - 1).widget(), "Ctrl+I")
+        d.addWidget(button("Paste a screenshot", self.paste_picture, tip="Reads the picture on the clipboard"))
+        self._key(d.itemAt(d.count() - 1).widget(), "Ctrl+V")
+        self.underlay = QCheckBox("Show the picture underneath")
+        self.underlay.setChecked(True)
+        self.underlay.toggled.connect(lambda on: (setattr(self.paint, "show_picture", on), self.paint.update()))
+        d.addWidget(self.underlay)
+        d.addWidget(label("Points snap to a grid of", "small"))
+        self.snap_box = QComboBox()
+        self.snap_box.addItems(["No grid (22.5° steps)", "8 × 8", "16 × 16", "32 × 32", "64 × 64"])
+        self.snap_box.setAccessibleName("Grid that points snap to")
+        self.snap_box.setCurrentIndex(2)
+        self.snap_box.activated.connect(lambda k: (setattr(self.paint, "grid", (0, 8, 16, 32, 64)[k]), self.paint.update()))
+        d.addWidget(self.snap_box)
+        d.addWidget(label("Draw both halves at once", "small"))
+        self.mirror_box = QComboBox()
+        self.mirror_box.addItems(["No", "Mirrored left to right", "Mirrored across the diagonal"])
+        self.mirror_box.setAccessibleName("Mirror what you draw")
+        self.mirror_box.activated.connect(lambda k: setattr(self.paint, "mirror", (None, "book", "diagonal")[k]))
+        d.addWidget(self.mirror_box)
+        self.suggest_btn = button("Add the suggested lines", self._suggest, tip="Adds the missing line at marked points, where there is only one sensible choice")
+        d.addWidget(self.suggest_btn)
+        self.swap_btn = button("Swap all red and blue", self.paint.swap_all, tip="If your picture uses the colours the other way round")
+        d.addWidget(self.swap_btn)
+        s.addWidget(box)
+
         box, d = card("YOUR FIGURE")
+        self.figure_card = box
         self.kind_box = QWidget()
         k = QVBoxLayout(self.kind_box)
         k.setContentsMargins(0, 0, 0, 0)
@@ -720,6 +777,7 @@ class Window(QMainWindow):
         s.addWidget(box)
 
         box, d = card("HOW HARD")
+        self.hard_card = box
         self.finest = QComboBox()
         self.finest.addItems(["", *(f"{G} × {G} squares, {w}" for G, w in zip(GRIDS, ("easy", "medium", "hard")))])
         self.finest.setAccessibleName("Grid")
@@ -738,6 +796,7 @@ class Window(QMainWindow):
         s.addWidget(box)
 
         box, d = card()
+        self.sym_card = box
         self.sym_head = tool("Symmetry", "expand", check=True, tip="Show or hide the symmetry settings", under=False)
         self.sym_head.setIconSize(QSize(16, 16))
         self.tools.append(self.sym_head)
@@ -878,9 +937,29 @@ class Window(QMainWindow):
             b.setStyleSheet(f"background: {c.name()}; color: {'#171C2E' if c.lightness() > 125 else 'white'};")
         self.canvas.update()
 
+    @property
+    def board(self):
+        """The sheet in front: the drawing of a figure, or the crease pattern."""
+        return self.paint if self.mode == "pattern" else self.canvas
+
     def set_mode(self, m):
+        self.mode = m
+        pattern = m == "pattern"
+        self.mode_group.button(("stick", "shape", "pattern").index(m)).setChecked(True)
+        self.sheets.setCurrentIndex(int(pattern))
+        for k in range(len(TOOLS)):
+            self.tool_group.button(k).setVisible(not pattern)
+        for k in range(len(PATTERN_TOOLS)):
+            self.paint_group.button(k).setVisible(pattern)
+        self.cp_card.setVisible(pattern)
+        for w in (self.figure_card, self.hard_card, self.sym_card, self.examples):
+            w.setVisible(not pattern)
+        if pattern:
+            self.canvas.waiting = None
+            self._hint("")
+            self._drawing_changed()
+            return
         self.canvas.mode = m
-        self.mode_group.button(0 if m == "stick" else 1).setChecked(True)
         self.tool_group.button(1).setEnabled(m == "stick")
         self.tool_group.button(3).setEnabled(m == "stick")
         if m == "shape" and self.canvas.tool in ("move", "label"):
@@ -894,6 +973,15 @@ class Window(QMainWindow):
         self._drawing_changed()
 
     def set_tool(self, t):
+        names = [q[1] for q in PATTERN_TOOLS]
+        if self.mode == "pattern" and (t in names or t == "draw"):
+            t = "mountain" if t == "draw" else t
+            self.paint.tool, self.paint.start = t, None
+            self.paint_group.button(names.index(t)).setChecked(True)
+            self.paint.setCursor(Qt.CrossCursor if t in ("mountain", "valley", "frame") else Qt.PointingHandCursor)
+            self.paint.update()
+            self._hint("")
+            return
         k = [q[1] for q in TOOLS].index(t)
         if not self.tool_group.button(k).isEnabled():
             return
@@ -904,6 +992,12 @@ class Window(QMainWindow):
         self._hint("")
 
     def _hint(self, text):
+        if self.mode == "pattern":
+            text = text or {"swap": "Click a line to turn mountain into valley, or back.", "erase": "Click a line to remove it.",
+                            "frame": "Drag from one corner of the paper in the picture to the opposite one."}.get(self.paint.tool, "")
+            self.hint.setText(text)
+            self.hint.setVisible(bool(text))
+            return
         self.hint.setText(text or {
             "symmetry": "Drag along the body to draw the axis of symmetry. Or click a limb to set its twin.",
             "label": "Click a limb to say what it is. Drag outwards from it to make it thicker, inwards to make it thinner.",
@@ -932,9 +1026,78 @@ class Window(QMainWindow):
         self._drawing_changed()
         self.saved = self._content()                    # an untouched example is nothing to lose
 
+    def _pattern_changed(self):
+        c = self.paint
+        n, bad = len(c.pattern), len(c.problems) if len(c.pattern) else 0
+        if not n:
+            text, name = "Nothing here yet. Draw folds, or open a picture of a crease pattern.", "soft"
+        elif bad:
+            text, name = (f"{n} folds. {bad} point{'s' * (bad != 1)} can't lie flat yet, marked in orange: hover one to see why. "
+                          "If it was read from a picture, a larger screenshot often reads better."), "error"
+        else:
+            text, name = f"{n} folds, and every point can lie flat. Ready.", "soft"
+        self.status.setText(text)
+        restyle(self.status, name)
+        self.suggest_btn.setEnabled(any(kind in ("odd", "end") for _, kind, _ in c.problems))
+        self.swap_btn.setEnabled(bool(n))
+        self.underlay.setEnabled(c.picture is not None)
+        self.paint_group.button(4).setEnabled(c.picture is not None)
+        self.snap_box.setCurrentIndex((0, 8, 16, 32, 64).index(c.grid) if c.grid in (0, 8, 16, 32, 64) else 0)
+        c.update()
+        self._refresh()
+        self._touch()
+
+    def _suggest(self):
+        if not self.paint.add_suggested():
+            self._hint("There is no single obvious line to add. Hover a marked point to see what could go there.")
+
+    # -- pictures of crease patterns
+    def open_picture(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Open a picture of a crease pattern", str(self._folder()), IMAGES)
+        if path:
+            self.read_picture(QImage(path), Path(path).stem)
+
+    def paste_picture(self):
+        clip = QApplication.clipboard()
+        image = clip.image()
+        if image.isNull():
+            urls = clip.mimeData().urls()
+            if urls and urls[0].toLocalFile().lower().endswith(PICTURES):
+                image = QImage(urls[0].toLocalFile())
+        if image.isNull():
+            QMessageBox.information(self, "Nothing to paste", "There is no picture on the clipboard. Take a screenshot of the crease "
+                                    "pattern first (Windows: Win+Shift+S), then paste it here.")
+            return
+        self.read_picture(image)
+
+    def read_picture(self, image, name=""):
+        if image.isNull():
+            QMessageBox.warning(self, "Can't open this picture", "The file isn't a picture that can be read.")
+            return False
+        self.go(0)
+        if self.mode != "pattern":
+            self.set_mode("pattern")
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            self.paint.read(image)
+            problem = ""
+        except engine.FigureError as e:
+            problem = str(e)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if problem:
+            QMessageBox.information(self, "No crease pattern found", problem)
+            return False
+        self.set_tool("mountain")
+        if name and not self.name:
+            self.set_name(name)
+        return True
+
     def _drawing_changed(self, *_):
         if not hasattr(self, "status"):
             return
+        if self.mode == "pattern":
+            return self._pattern_changed()
         c = self.canvas
         c.skeleton = c.symmetry = c.parts = None
         c.limbs, c.owner = [], {}
@@ -1028,7 +1191,7 @@ class Window(QMainWindow):
     def _refresh(self):
         if not hasattr(self, "undo_action"):            # the window is still being built
             return
-        c, working = self.canvas, self.searching
+        c, working = self.board, self.searching
         self.find.setEnabled(not c.empty() and not working)
         self.find.setText("Working it out…" if working else "Find ways to fold it")
         for b in (self.undo_btn, self.undo_action):
@@ -1048,6 +1211,9 @@ class Window(QMainWindow):
 
     # -- finding the folds
     def _job(self):
+        if self.mode == "pattern":
+            return dict(mode="pattern", pattern=copy.deepcopy(self.paint.pattern), paper=self.paper_size(), finest=None,
+                        one_colour=self.one_colour.isChecked())
         c = self.canvas
         return dict(mode=c.mode, figure=copy.deepcopy(c.figure), outlines=copy.deepcopy(c.outlines), paper=self.paper_size(),
                     detail=self.detail.value() / 100,
@@ -1055,7 +1221,7 @@ class Window(QMainWindow):
                     finest=self._show_cost(), axis=(None, "diagonal", "book")[self.axis.currentIndex()], one_colour=self.one_colour.isChecked())
 
     def compute(self):
-        if self.canvas.empty() or self.searching:
+        if self.board.empty() or self.searching:
             return
         job = self._job()
         self.plans_key = store.key_of(self.drawing_text(), job["paper"], job["finest"], job["one_colour"])
@@ -1185,7 +1351,7 @@ class Window(QMainWindow):
     def _attend(self):
         """Tell whoever makes the animations which one is being looked at, or waited for."""
         plan, waiting = self.plan, self.pages.currentIndex() == 2
-        if self.worker is None and waiting and plan is not None and plan.model and not plan.moving:
+        if self.worker is None and waiting and plan is not None and plan.animated and not plan.moving:
             self.worker = self._worker(None, [plan])    # even while an easier version is being looked for
             self.worker.start()
         if self.worker is not None:
@@ -1193,7 +1359,7 @@ class Window(QMainWindow):
 
     def _animate(self):
         """Make the animations that are still missing, the chosen option first."""
-        left = sorted((p for p in self.plans if p.model and not p.moving), key=lambda p: p is not self.plan)
+        left = sorted((p for p in self.plans if p.animated and not p.moving), key=lambda p: p is not self.plan)
         if left and self.worker is None and self.improver is None:
             self.worker = self._worker(None, left)
             self.worker.start()
@@ -1311,9 +1477,14 @@ class Window(QMainWindow):
     def pick(self, k):
         self.plan = self.plans[k]
         self._attend()
-        base = self.plan.model is not None
+        drawn = isinstance(self.plan, PatternPlan)
+        base = self.plan.model is not None or self.plan.printable
+        for i, t in enumerate(("Front", "Crease pattern", "Back") if drawn else ("Finished figure", "Crease pattern", "Folded base")):
+            self.view_group.button(i).setText(t)
         for i in (1, 2):
-            self.view_group.button(i).setVisible(base)
+            self.view_group.button(i).setVisible(base and (i == 1 or not drawn or self.plan.solved is not None))
+        for b in (self.easier_btn, self.beginner_btn):
+            b.setVisible(not drawn)
         self.preview(0)
         at = self.progress.get(k, [0, 0])[0]
         self.steps.blockSignals(True)
@@ -1333,6 +1504,16 @@ class Window(QMainWindow):
     def preview(self, k):
         self.view_group.button(k).setChecked(True)
         plan = self.plan
+        if isinstance(plan, PatternPlan):
+            if plan.solved is None:
+                k = 1
+                self.view_group.button(1).setChecked(True)
+            s = Step("", "", "cp", {"colour": True, "grid": True, "bad": [v for v, _, _ in plan.problems]}) if k == 1 else \
+                Step("", "", "flat", {"below": k == 2})
+            self.big.show_step(plan, s, False)
+            self.caption.setText(("Every fold closed and pressed flat, seen from the front.", "Red is mountain, blue is valley.",
+                                  "The same, seen from the other side.")[k])
+            return
         if isinstance(plan, OutlinePlan):
             self.big.show_step(plan, plan.steps[-1])
             self.caption.setText("The front of the sheet when every edge is folded behind.")
@@ -1600,7 +1781,7 @@ class Window(QMainWindow):
         if k == 2:
             self.show_step(self.index)
         elif k == 0:
-            self.canvas.setFocus()
+            self.board.setFocus()
         elif k == 1:
             self.big.setFocus()
 
@@ -1713,7 +1894,8 @@ class Window(QMainWindow):
 
     def drawing_text(self):
         c = self.canvas
-        return json.dumps({"name": self.name, "mode": c.mode, "figure": c.figure.to_json(), "outlines": c.outlines, "marks": c.marks, "lines": c.lines,
+        extra = {"pattern": self.paint.pattern.data()} if self.mode == "pattern" else {}
+        return json.dumps({"name": self.name, "mode": self.mode, **extra, "figure": c.figure.to_json(), "outlines": c.outlines, "marks": c.marks, "lines": c.lines,
                            "options": {"stout": self.stout.value(), "detail": self.detail.value(), "symmetric": self.symmetric.isChecked(),
                                        "axis": self.axis.currentIndex(), "tips": self.wanted},
                            "paper": {"name": self.paper.currentText(), "width": self.w_cm.value(), "height": self.h_cm.value(),
@@ -1722,10 +1904,12 @@ class Window(QMainWindow):
     def _content(self):
         """What would be lost: the drawing itself, not the tab it is seen in."""
         c = self.canvas
+        if self.mode == "pattern":
+            return store.key_of(self.paint.pattern.data()["lines"])
         return store.key_of(c.figure.to_json(), c.outlines, c.marks, c.lines, self.stout.value(), self.detail.value())
 
     def unsaved(self):
-        return not self.canvas.empty() and self._content() != self.saved
+        return not self.board.empty() and self._content() != self.saved
 
     def _retitle(self):
         if not hasattr(self, "examples"):
@@ -1750,7 +1934,8 @@ class Window(QMainWindow):
         d = json.loads(text)
         fig = Figure.from_json(d["figure"])
         outs = [[(float(x), float(y)) for x, y in o] for o in d["outlines"]]
-        mode = "shape" if d["mode"] == "shape" else "stick"
+        mode = d["mode"] if d["mode"] in ("shape", "pattern") else "stick"
+        drawn = Pattern.from_data(d["pattern"]).data() if mode == "pattern" else None     # a damaged one raises here
         lines = {m: [[float(x), float(y)] for x, y in q] for m, q in (d.get("lines") or {}).items() if m in ("stick", "shape") and len(q) == 2}
         o = d.get("options") if isinstance(d.get("options"), dict) else {}
         self.canvas.snapshot()
@@ -1767,6 +1952,9 @@ class Window(QMainWindow):
         self.axis.setCurrentIndex(o["axis"] if o.get("axis") in (0, 1, 2) else 0)
         self.wanted = o["tips"] if isinstance(o.get("tips"), int) else None
         self.set_name(d["name"] if isinstance(d.get("name"), str) else "")
+        if drawn:
+            self.paint.snapshot()
+            self.paint.load(drawn)
         self.set_mode(mode)
         paper = d.get("paper") if isinstance(d.get("paper"), dict) else {}    # the sheet and grid it was folded with
         for box, v in ((self.w_cm, paper.get("width")), (self.h_cm, paper.get("height"))):
@@ -1789,9 +1977,11 @@ class Window(QMainWindow):
         c = self.canvas
         c.figure, c.outlines, c.marks, c.lines = Figure(), [], {}, {}
         c.forget()
+        self.paint.clear()
+        self.paint.forget()
         self.path, self.saved, self.wanted = None, None, None
         self.go(0)
-        self.set_mode(mode or c.mode)
+        self.set_mode(mode or self.mode)
         self.set_tool("draw")
 
     def save_drawing(self, new=False):
@@ -1834,6 +2024,7 @@ class Window(QMainWindow):
             QMessageBox.warning(self, "Can't open this file", "This isn't a drawing saved from Foldwright, or it is damaged.")
             return False
         self.canvas.forget()
+        self.paint.forget()
         if not self.name:                               # saved before models had names
             self.set_name(Path(path).stem)
         self.path, self.saved = str(Path(path)), self._content()
@@ -1846,11 +2037,15 @@ class Window(QMainWindow):
 
     def dragEnterEvent(self, e):
         urls = e.mimeData().urls()
-        if len(urls) == 1 and urls[0].toLocalFile().lower().endswith((".foldwright", ".json")):
+        if len(urls) == 1 and urls[0].toLocalFile().lower().endswith((".foldwright", ".json", *PICTURES)):
             e.acceptProposedAction()
 
     def dropEvent(self, e):
-        self.open_path(e.mimeData().urls()[0].toLocalFile())
+        path = e.mimeData().urls()[0].toLocalFile()
+        if path.lower().endswith(PICTURES):
+            self.read_picture(QImage(path), Path(path).stem)
+        else:
+            self.open_path(path)
 
     def closeEvent(self, e):
         busy = self.worker is not None or self.improver is not None or any(w.isRunning() for w in self.retired)
@@ -1905,9 +2100,31 @@ def self_test(app, w, folder):
     app.processEvents()
     w.grab().save(str(folder / "choose.png"))
     draw.save_tutorial(folder / "tutorial.pdf", w.plan)
+    _test_pattern(folder)
     if not background.REMOTE:                           # it fell back: the packaged program can't start its helper
         raise SystemExit("the simulation process didn't work")
     (folder / "ok.txt").write_text(f"{len(w.plans)} options, {len(w.plan.steps)} steps", "utf-8")
+
+
+def _test_pattern(folder):
+    """Used by the build: read a picture of a crease pattern and fold it."""
+    if b"webp" not in [bytes(f) for f in QImageReader.supportedImageFormats()]:
+        raise SystemExit("the packaged program can't read webp pictures")
+    image = QImage(720, 720, QImage.Format_RGB888)
+    image.fill(Qt.white)
+    p = QPainter(image)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(QPen(Qt.black, 3))
+    p.drawRect(60, 60, 600, 600)
+    for colour, a, b in (("#e03020", (60, 60), (660, 660)), ("#e03020", (60, 660), (660, 60)), ("#2060d0", (60, 360), (660, 360))):
+        p.setPen(QPen(QColor(colour), 2.6))
+        p.drawLine(*a, *b)
+    p.end()
+    pattern = reader.read(picture_array(image)).pattern
+    plans = find_plans(dict(mode="pattern", pattern=pattern, paper=(20, 20)))
+    if pattern.problems() or not plans or plans[0].solved is None:
+        raise SystemExit("the packaged program can't fold a crease pattern from a picture")
+    draw.save_tutorial(folder / "pattern.pdf", plans[0])
 
 
 def _tell_crash(window, details):

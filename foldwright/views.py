@@ -33,7 +33,7 @@ class Viewer(QWidget):
         self.settle.timeout.connect(self.update)        # then the sharp picture
 
     def show_step(self, plan, step, animate=True):
-        kind = lambda q: draw.spin_of(plan, q) if q is not None and plan.model else None
+        kind = lambda q: draw.spin_of(plan, q) if q is not None and (plan.model or plan.animated) else None
         if kind(step) != kind(self.step) or plan is not self.plan:
             self.spin = None                            # each kind of picture has its own best angle
         if step is not self.step:
@@ -205,7 +205,9 @@ class Card(QPushButton):
         q = QPainter(pic)
         q.setRenderHint(QPainter.Antialiasing)
         r = QRectF(0, 0, 112, 112)
-        if self.plan.model:
+        if hasattr(self.plan, "thumbnail"):
+            self.plan.thumbnail(q, r)
+        elif self.plan.model:
             draw.finished(q, r, self.plan, u=.8, thumb=True, slim=self.plan.pose)
         else:
             draw.layers(q, r, self.plan, self.plan.steps[-1].data, .8, True)
@@ -331,7 +333,7 @@ class Worker(QThread):
         try:
             plans = self.plans or find_plans(self.job, self.progress.emit, self.ready.emit)
             self.settled.emit()
-            self._animate([p for p in plans if p.model])
+            self._animate([p for p in plans if p.animated])
         except engine.FigureError as e:
             self.failed.emit(str(e))
         except Exception:                               # keep the window alive and show something useful

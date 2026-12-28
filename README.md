@@ -2,11 +2,11 @@
 
 **Draw anything. Fold it from one square of paper.**
 
-Sketch a stick figure or a shape. Foldwright finds how to fold it from a single uncut sheet, then teaches you every fold. It is free and works offline.
+Sketch a stick figure or a shape, or bring a picture of a crease pattern. Foldwright finds how to fold it from a single uncut sheet, then teaches you every fold. It is free and works offline.
 
 ![A mantis goes from a sketch to creases, folds up from a flat sheet and stands on its legs](docs/img/mantis.gif)
 
-*This mantis started as a stick figure with twelve limb ends. The app found the 99 creases and folded the sheet in simulation, without paper ever passing through paper. It is in the app: pick **Mantis** on the start page.*
+*This mantis started as a stick figure with twelve limb ends. The app found the 94 creases and folded the sheet in simulation, without paper ever passing through paper. It is in the app: pick **Mantis** on the start page. Every picture on this page was made by Foldwright 6.6.7.*
 
 ![Twelve stick figures and the origami the app makes from them](docs/img/gallery.png)
 
@@ -18,7 +18,7 @@ Sketch a stick figure or a shape. Foldwright finds how to fold it from a single 
 
 Python is not needed. Everything is inside the download.
 
-**[Start it](#start-it)** · **[Use it](#use-it)** · **[How it works](#the-idea-behind-it)** · **[Limits](#limits)** · **[Example tutorial: the mantis (PDF)](docs/example-tutorial.pdf)** · **[All versions](https://github.com/XenonAlexBoop/foldwright/releases)**
+**[Start it](#start-it)** · **[Use it](#use-it)** · **[Crease patterns](#fold-a-crease-pattern)** · **[How it works](#the-idea-behind-it)** · **[Limits](#limits)** · **[Example tutorial: the mantis (PDF)](docs/example-tutorial.pdf)** · **[All versions](https://github.com/XenonAlexBoop/foldwright/releases)**
 
 ![The options page](docs/img/step-choose.png)
 
@@ -27,6 +27,18 @@ Python is not needed. Everything is inside the download.
 | ![Stick figure of a mantis](docs/img/mantis-draw.png) | ![Crease pattern of the mantis](docs/img/mantis-pattern.png) | ![Folded mantis](docs/img/mantis-pose.png) |
 | ![Outline of a shark](docs/img/shark-draw.png) | ![Crease pattern of the shark](docs/img/shark-pattern.png) | ![Folded shark](docs/img/shark-pose.png) |
 | ![Stick figure of a T. rex](docs/img/t-rex-draw.png) | ![Crease pattern of the T. rex](docs/img/t-rex-pattern.png) | ![Folded T. rex](docs/img/t-rex-pose.png) |
+
+## Fold a crease pattern
+
+Found a crease pattern and don't know how to fold it? Open the picture, or paste a screenshot. Foldwright reads the lines, marks what can't lie flat, and takes you through the folding step by step.
+
+| 1. A picture | 2. The app reads it | 3. It teaches the folds |
+|---|---|---|
+| ![A crease pattern as a picture: red and blue lines on a square](docs/img/pattern-picture.png) | ![The same lines read into the Pattern sheet](docs/img/pattern-draw.png) | ![The sheet closing, step by step](docs/img/pattern-fold.png) |
+
+*Here the picture is the app's own T. rex pattern, saved as an image and read back: 158 folds.*
+
+It works with patterns on a grid and with 22.5° patterns that have none. Lines can be red and blue, grey or all black; dashed lines are not read. You can also draw a pattern yourself.
 
 ## Start it
 
@@ -93,7 +105,9 @@ Every button carries a small bubble with its key. The bubbles can be switched of
 | ↑, ↓, then Enter | choose a way to fold it and start |
 | →, ←, Space | next step, previous step, pause or play the animation |
 | V, L, F | speed, dashed lines, fingers |
+| Home, End | first and last step |
 | F11 | fold along on the whole screen |
+| Ctrl+H, Ctrl+D | start page, light or dark |
 | Ctrl+M | save the model with all its files |
 | F1 | all shortcuts |
 
@@ -121,7 +135,7 @@ For drawn shapes it first finds the centre lines of the shape and treats those a
 - You get the *base* in the pose you drew: the right limbs in about the right lengths. Rounding and expression are up to you.
 - Closing the base is the hardest part. The tutorial shows it a part at a time, simulated: layers can't pass through each other, though the paper may stretch a little, so your own paper will not look exactly like the picture. In real paper some neighbouring creases want to move together. On dense patterns (32 squares) some parts can't be folded on top of the earlier ones in simulation; those steps show their folds on a flat sheet and say so.
 - A limb can't be shorter than two grid squares. Smaller tips come out too long, and a step of the tutorial folds the extra inside. The card shows how close the lengths and the thickness are to your drawing.
-- A crease pattern gives only the flat base: the shaping afterwards comes from a photo of the model. Reading a picture works best on a sharp screenshot, seen straight on, with red and blue lines; a small picture reads with mistakes, which the app marks for you to fix. Please respect the designer's rights in patterns that aren't yours.
+- A crease pattern gives only the flat base: the shaping afterwards comes from a photo of the model. Reading a picture works best on a sharp screenshot, seen straight on, with solid lines; a small picture reads with mistakes, which the app marks for you to fix. Please respect the designer's rights in patterns that aren't yours.
 - The maths ignores paper thickness. A 32 × 32 grid needs thin paper of about 35 cm or more. The maximum is 24 limb ends.
 
 ## Files

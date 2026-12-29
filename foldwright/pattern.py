@@ -41,7 +41,8 @@ def planarize(segments, tol=TOL):
         r, s = D[k], D[k + 1:]
         den = _cross(r, s)
         w = P[k + 1:] - P[k]
-        ok = np.abs(den) > 1e-12
+        # (two lines that almost run together don't cross: rounding would put the "crossing" anywhere along them)
+        ok = np.abs(den) > 1e-6 * np.linalg.norm(r) * np.linalg.norm(s, axis=1)
         if not ok.any():
             continue
         t = _cross(w[ok], s[ok]) / den[ok]

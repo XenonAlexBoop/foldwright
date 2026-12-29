@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPolygonF
+from PySide6.QtGui import QColor, QGuiApplication, QKeySequence, QPainter, QPainterPath, QPolygonF
 from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QLineEdit, QMenu, QVBoxLayout, QWidget
 
 from . import draw, roles, shapes, theme
@@ -59,6 +59,10 @@ def _mix(a, b, share):
     return QColor(*(int(x * share + y * (1 - share)) for x, y in zip((a.red(), a.green(), a.blue()), (b.red(), b.green(), b.blue()))))
 
 
+# one colour for each pair of limbs, while the symmetry tool is in hand
+PAIRS = ("#d64541", "#2e7dd1", "#1f9a55", "#9b59b6", "#e67e22", "#148f77", "#c5398c", "#7f8c29")
+
+
 class Canvas(QWidget):
     changed = Signal()
     told = Signal(str)
@@ -72,11 +76,14 @@ class Canvas(QWidget):
         self.setCursor(Qt.CrossCursor)
         self.mode, self.tool = "stick", "draw"
         self.figure, self.outlines = Figure(), []
-        self.stroke, self.drag, self.history, self.future, self._kept = [], None, [], [], []
+        self.stroke, self.history, self.future, self._kept = [], [], [], []
+        self.picked, self._picked_of = set(), None     # joints chosen with the Move tool
+        self.box, self.carry = None, None              # the box being dragged, the joints being moved
         self.skeleton, self.hover, self.symmetry = None, None, None
         self.marks, self.parts, self.waiting = {}, None, None
         self.lines, self.pull, self.skipped = {}, None, set()
         self.limbs, self.owner, self.fatten = [], {}, None
+        self.twin = None                # {tip: its twin} when left and right are being matched
         self._k = None                  # how big the drawing is shown
 
     # -- state
@@ -96,8 +103,10 @@ class Canvas(QWidget):
 
     def _step_back(self, source, target):
         if source:
+            chosen = self.chosen()
             target.append(self._state())
             mode, self.figure, self.outlines, self.marks, self.lines = source.pop()
+            self.choose(chosen)
             self.waiting = None
             if mode != self.mode:
                 self.switched.emit(mode)
@@ -112,6 +121,7 @@ class Canvas(QWidget):
     def forget(self):
         """A different drawing is opened: there is nothing to undo."""
         self.history, self.future, self.waiting = [], [], None
+        self.picked = set()
 
     def clear(self):
         if self.empty():
@@ -208,9 +218,9 @@ class Canvas(QWidget):
         k = self.limb_at(p)
         if self.waiting is not None:
             a, self.waiting = self.waiting, None
-            if k is not None and k != a:
-                self.mark(a, "pair", k)
             self.told.emit("")
+            if k is not None and k != a:
+                self.pair(a, k)
             self.update()
             return
         if k is None:
@@ -220,12 +230,35 @@ class Canvas(QWidget):
         menu.addAction("Pair it with another limb…", lambda: self._wait(k))
         if self.mode == "shape":
             menu.addAction("Make a mirrored copy as its twin", lambda: self.mark(k, "double"))
-        menu.addAction("Keep it on the axis, without a twin", lambda: self.mark(k, "axis"))
+        menu.addAction("Keep it in the middle, without a twin", lambda: self.mark(k, "axis"))
         if self.mode == "shape":
             menu.addAction("This is the body", lambda: self.mark(k, "body"))
         menu.addSeparator()
         menu.addAction("Let the app decide", lambda: self.mark(k, "auto"))
         menu.popup(at)
+
+    def _pick(self, p):
+        """The symmetry tool on a figure: click one limb end, then its twin.  No menu in the way."""
+        k = self.limb_at(p)
+        if self.waiting is not None:
+            self._symmetry_click(p, None)
+        elif k is None:
+            self.told.emit("Click near the end of a limb, or drag along the body to set the middle.")
+        else:
+            self._wait(k)
+
+    def pair(self, a, b):
+        """Make two limbs twins, or say that they can't be and leave everything as it was."""
+        self.mark(a, "pair", b)                         # the window measures the figure again at once
+        if self.mode != "stick" or self.twin is None:
+            return
+        if self.twin.get(a) == b:
+            self.told.emit("Paired. They now have the same colour and number.")
+        else:
+            _, self.figure, self.outlines, self.marks, self.lines = self.history.pop()
+            self.future = self._kept
+            self._done()
+            self.told.emit("Those two can't be a pair: they hang from places that don't match, or split differently. Nothing changed.")
 
     # -- labels
     def at(self, p):
@@ -298,7 +331,7 @@ class Canvas(QWidget):
         tip = limb["tip"]
         if tip is not None:
             more.addAction("Pair it with another limb…", lambda: self._wait(tip))
-            more.addAction("Keep it on the axis, without a twin", lambda: self.mark(tip, "axis"))
+            more.addAction("Keep it in the middle, without a twin", lambda: self.mark(tip, "axis"))
             more.addAction("Let the app decide", lambda: self.mark(tip, "auto"))
             menu.addAction("Name and colour…", lambda: self._ask(tip))
         else:
@@ -308,21 +341,112 @@ class Canvas(QWidget):
 
     def _wait(self, k):
         self.waiting = k
-        self.told.emit("Now click its twin. Click an empty spot to cancel.")
+        self.told.emit("Now click its twin. Click it again, or press Esc, to cancel.")
         self.update()
+
+    # -- choosing several joints, to move them together
+    def chosen(self):
+        """The chosen joints that are still there."""
+        return self.picked & set(self.figure.nodes) if self._picked_of is self.figure else set()
+
+    def choose(self, joints):
+        self.picked, self._picked_of = set(joints) & set(self.figure.nodes), self.figure
+        self.update()
+
+    def _say_chosen(self):
+        n = len(self.chosen())
+        self.told.emit(f"{n} joints selected. Drag one of them to move them all. Esc lets go." if n > 1 else "")
+
+    def _around(self):
+        """The frame round the chosen joints: dragging inside it moves them."""
+        chosen = self.chosen()
+        if len(chosen) < 2:
+            return None
+        x, y = np.array([self.figure.nodes[n][:2] for n in chosen]).T
+        return QRectF(QPointF(x.min() - 16, y.min() - 16), QPointF(x.max() + 16, y.max() + 16))
+
+    def _take_hold(self, p, adding):
+        """The Move tool was pressed at p."""
+        n, chosen = self.figure.node_at(p, 16), self.chosen()
+        if adding and n is not None:                    # Shift or Ctrl: in or out of the selection
+            self.choose(chosen ^ {n})
+            self._say_chosen()
+            return
+        frame = self._around()
+        if n is not None:
+            if n not in chosen:
+                chosen = set()
+                self.choose(chosen)
+                self._say_chosen()
+            group = chosen or {n}
+        elif not adding and frame is not None and frame.contains(QPointF(*p)):
+            group = chosen
+        else:                                           # empty paper: a box to choose with
+            self.box = dict(start=p, end=p, keep=chosen if adding else set())
+            self.choose(self.box["keep"])
+            return
+        self.snapshot()
+        self.carry = dict(start=p, at={q: tuple(self.figure.nodes[q][:2]) for q in group}, moved=False, empty=n is None,
+                          line=copy.deepcopy(self.lines.get("stick")) if len(group) == len(self.figure.nodes) else None)
+
+    def _carry_to(self, p):
+        h = self.carry
+        dx, dy = float(p[0] - h["start"][0]), float(p[1] - h["start"][1])
+        h["moved"] = h["moved"] or math.hypot(dx, dy) > 3
+        if not h["moved"]:
+            return
+        for n, (x, y) in h["at"].items():
+            self.figure.nodes[n][:2] = [x + dx, y + dy]
+        if h["line"]:                                   # the whole drawing moves, its middle line with it
+            self.lines["stick"] = [[x + dx, y + dy] for x, y in h["line"]]
+
+    def _let_go(self):
+        if self.carry:
+            h, self.carry = self.carry, None
+            if h["moved"]:
+                self._done()
+            else:
+                self.unsnapshot()
+                if h["empty"]:                          # a click beside the joints lets them all go
+                    self.choose(())
+                    self._say_chosen()
+        if self.box:
+            b, self.box = self.box, None
+            frame = QRectF(QPointF(*b["start"]), QPointF(*b["end"])).normalized()
+            inside = {n for n, (x, y, _) in self.figure.nodes.items() if frame.contains(QPointF(x, y))}
+            self.choose(b["keep"] | inside)
+            self._say_chosen()
+
+    def _paint_chosen(self, p):
+        if self.tool != "move" or self.mode != "stick":
+            return
+        chosen, frame = self.chosen(), self._around()
+        p.setBrush(Qt.NoBrush)
+        p.setPen(pen(QColor(COLOUR), 3.5))
+        for n in chosen:
+            p.drawEllipse(QPointF(*self.figure.nodes[n][:2]), 11, 11)
+        if frame is not None:
+            p.setPen(pen(QColor(COLOUR), 1.8, Qt.DashLine))
+            p.drawRoundedRect(frame, 8, 8)
+        if self.box:
+            wash = QColor(COLOUR)
+            wash.setAlpha(45)
+            p.setBrush(wash)
+            p.setPen(pen(QColor(COLOUR), 1.8, Qt.DashLine))
+            p.drawRect(QRectF(QPointF(*self.box["start"]), QPointF(*self.box["end"])).normalized())
 
     # -- mouse
     def mousePressEvent(self, e):
         p = self.pos_of(e)
         if e.button() == Qt.RightButton:                # works with every tool
-            if self.mode == "stick":
+            if self.mode == "stick" and self.tool != "symmetry":
                 self._label_menu(self.at(p), p, e.globalPosition().toPoint())
             else:
                 self._symmetry_click(p, e.globalPosition().toPoint())
             return
         if e.button() != Qt.LeftButton:
             return
-        if self.waiting is not None:
+        if self.waiting is not None and not (self.tool == "symmetry" and self.mode == "stick"):
             self._symmetry_click(p, e.globalPosition().toPoint())
             return
         if self.tool == "label":
@@ -336,10 +460,7 @@ class Canvas(QWidget):
         if self.tool == "draw":
             self.stroke = [p]
         elif self.tool == "move" and self.mode == "stick":
-            n = self.figure.node_at(p, 16)
-            if n is not None:
-                self.snapshot()
-                self.drag = n
+            self._take_hold(p, bool(e.modifiers() & (Qt.ShiftModifier | Qt.ControlModifier)))
         elif self.tool == "erase":
             if self.mode == "stick":
                 self.snapshot()
@@ -365,8 +486,10 @@ class Canvas(QWidget):
             self._fatten(p)
         elif self.pull:
             self.pull[1] = p
-        elif self.drag is not None:
-            self.figure.nodes[self.drag][:2] = [float(p[0]), float(p[1])]
+        elif self.carry:
+            self._carry_to(p)
+        elif self.box:
+            self.box["end"] = p
         self.update()
 
     def leaveEvent(self, _):
@@ -385,15 +508,16 @@ class Canvas(QWidget):
         if self.pull:
             (a, b), self.pull = self.pull, None
             if math.dist(a, b) < 25:
-                self._symmetry_click(a, e.globalPosition().toPoint())
+                if self.mode == "stick":
+                    self._pick(a)
+                else:
+                    self._symmetry_click(a, e.globalPosition().toPoint())
             elif not self.empty():
                 self.snapshot()
                 self.lines[self.mode] = [list(a), list(b)]
                 self.waiting = None
                 self._done()
-        if self.drag is not None:
-            self.drag = None
-            self._done()
+        self._let_go()
         s, self.stroke = self.stroke, []
         if len(s) > 2:
             self.snapshot()
@@ -410,9 +534,24 @@ class Canvas(QWidget):
                 self.unsnapshot()
         self.update()
 
+    def keyPressEvent(self, e):
+        moving = self.tool == "move" and self.mode == "stick"
+        if e.key() == Qt.Key_Escape and self.waiting is not None:
+            self.waiting = None
+            self.told.emit("")
+            self.update()
+        elif e.key() == Qt.Key_Escape and self.chosen():
+            self.choose(())
+            self.told.emit("")
+        elif moving and e.matches(QKeySequence.SelectAll):
+            self.choose(self.figure.nodes)
+            self._say_chosen()
+        else:
+            super().keyPressEvent(e)
+
     def mouseDoubleClickEvent(self, e):
         self.stroke = []
-        if self.mode != "stick":
+        if self.mode != "stick" or self.tool == "symmetry":
             return
         self._ask(self.figure.node_at(self.pos_of(e), 20))
 
@@ -488,6 +627,68 @@ class Canvas(QWidget):
             p.setPen(pen(theme.q("line"), 3))
             p.setBrush(Qt.NoBrush)
             p.drawPolyline(QPolygonF([QPointF(*q) for q in self.stroke]))
+        self._paint_chosen(p)
+        self._paint_guide(p)
+
+    def _numbered(self, marks, tips):
+        """The numbers on the sheet, and more for the pairs among tips that will be left out."""
+        out = dict(marks)
+        k = max((int(q) for q in out.values()), default=0)
+        for n in sorted(tips):
+            m = self.twin.get(n) if self.twin else None
+            if m is not None and m != n and n not in out and m not in out:
+                k += 1
+                out[n] = out[m] = str(k)
+        return out
+
+    def _paint_pairs(self, p, marks, tips):
+        """Each pair's two ends in one colour, and a ring round the pair under the pointer."""
+        f = self.figure
+        for n in tips:
+            if n in marks:
+                p.setPen(pen(theme.q("line"), 1.5))
+                p.setBrush(QColor(PAIRS[(int(marks[n]) - 1) % len(PAIRS)]))
+                p.drawEllipse(QPointF(*f.nodes[n][:2]), 9, 9)
+        k = self.limb_at(self.hover) if self.hover else None
+        if k is None:
+            return
+        p.setBrush(Qt.NoBrush)
+        both = {k} if self.waiting is not None or not self.twin else {k, self.twin.get(k) or k}
+        for n in both - {self.waiting}:                 # while choosing, only the one under the pointer
+            if n in f.nodes:
+                p.setPen(pen(QColor(PAIRS[(int(marks[n]) - 1) % len(PAIRS)]) if n in marks else theme.q("line"), 3.5))
+                p.drawEllipse(QPointF(*f.nodes[n][:2]), 17, 17)
+
+    def _paint_guide(self, p):
+        """How the symmetry tool works, written on the sheet while it is in hand."""
+        if self.tool != "symmetry" or self.mode != "stick" or self.empty():
+            return
+        if self.waiting is not None:
+            title, lines = "Now click the twin of the circled end.", ["Click it again, or press Esc, to cancel."]
+        elif not self.symmetry:
+            title, lines = "I can't find the middle of this drawing.", ["Drag along the body, from head to tail."]
+        else:
+            title = "Gold band = the middle.  Same colour and number = a pair."
+            lines = ["Wrong middle?  Drag along the body, from head to tail.",
+                     "Wrong pair?  Click one end, then its twin.",
+                     "No twin?  Right-click the end to keep it in the middle."]
+        p.resetTransform()
+        draw.font(p, 13, True)
+        wide = p.fontMetrics().horizontalAdvance(title)
+        draw.font(p, 13)
+        wide = max([wide, *(p.fontMetrics().horizontalAdvance(t) for t in lines)])
+        box = QRectF(10, 10, wide + 24, 36 + 19 * len(lines))
+        back = theme.q("surface")
+        back.setAlpha(232)
+        p.setPen(pen(QColor(COLOUR), 1.6))
+        p.setBrush(back)
+        p.drawRoundedRect(box, 10, 10)
+        p.setPen(theme.q("text"))
+        draw.font(p, 13, True)
+        p.drawText(QRectF(22, 17, wide, 20), Qt.AlignLeft | Qt.AlignVCenter, title)
+        draw.font(p, 13)
+        for i, t in enumerate(lines):
+            p.drawText(QRectF(22, 39 + 19 * i, wide, 19), Qt.AlignLeft | Qt.AlignVCenter, t)
 
     def _limb_pen(self, a, b, w):
         """Limbs that will be left out are pale."""
@@ -505,7 +706,7 @@ class Canvas(QWidget):
 
     def _paint_figure(self, p):
         f = self.figure
-        if self.drag is None:
+        if self.carry is None:
             self._paint_body(p)
         p.setBrush(Qt.NoBrush)
         if self.symmetry:                               # gold line: the axis of symmetry
@@ -535,6 +736,10 @@ class Canvas(QWidget):
                 s = 7 if n == hot else 6 if n in tips else 4
                 p.drawEllipse(QPointF(x, y), s, s)
         marks, put = self.symmetry[1] if self.symmetry else {}, []
+        pairing = self.tool == "symmetry"
+        if pairing:                                     # every pair, the left-out tips too
+            marks = self._numbered(marks, tips)
+            self._paint_pairs(p, marks, tips)
         busy = [f.nodes[n][:2] for n in tips]
         edge = self.width() / 2 / self._view()[1], self.height() / 2 / self._view()[1]
 
@@ -544,16 +749,31 @@ class Canvas(QWidget):
                     + sum(abs(x - a) < w / 2 + 6 and abs(y - b) < 15 for a, b in busy) * 2 + 4 * (abs(x) > edge[0] - w / 2 - 4 or abs(y) > edge[1] - 13))
         named = [limb["tip"] for limb in self.limbs if limb["tip"] in f.nodes]
         labels = [(limb["tip"], limb) for limb in self.limbs] + [(n, None) for n in tips if n not in named and f.names.get(n)]
+        if pairing:                                     # only who goes with whom: no names in the way
+            labels = [(n, None) for n in tips]
         for n, limb in labels:                          # dark: what you said; grey: what the app guesses
             role = limb["role"] if limb else None
             word, sure = roles.SHORT.get(role, ""), bool(limb and limb["sure"])
+            if pairing:
+                word = marks.get(n) or ("middle" if self.twin and self.twin.get(n) == n else "")
+                if not word:
+                    continue
+                x0, y0, r = f.nodes[n]
+                q = f.nodes[f.neighbours(n)[0]]
+                base, w = math.atan2(y0 - q[1], x0 - q[0]), 13 + 7 * len(word)
+                c, d = math.cos(base), math.sin(base)
+                x, y = x0 + c * (r + 11 + w / 2 * abs(c)), y0 + d * (r + 19)
+                fill = QColor(PAIRS[(int(word) - 1) % len(PAIRS)]) if word.isdigit() else theme.q("surface")
+                draw._chip(p, QPointF(x, y), word, .95, fill, QColor("white") if word.isdigit() else theme.q("text"))
+                continue
             if n is None or n not in f.nodes:
                 if not word or role in ("body", "neck") and not sure and self.tool != "label":
                     continue
                 x, y = limb["line"][len(limb["line"]) // 2] if len(limb["line"]) > 2 else np.mean(limb["line"], axis=0)
                 w = 13 + 6.4 * len(word)
             else:
-                word = " ".join(q for q in (f.names.get(n) or word, "" if f.names.get(n) else marks.get(n, "")) if q)
+                word = " ".join(q for q in (f.names.get(n) or word, "" if f.names.get(n) else marks.get(n, ""),
+                                            "(middle)" if n in f.alone else "") if q)
                 if not word:
                     continue
                 x0, y0, r = f.nodes[n]

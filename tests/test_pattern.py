@@ -174,6 +174,9 @@ def solve(pattern):
 plan = solve(Pattern([(a, b, "M") for a, b in bird]))[0]
 check(plan.solved and plan.solved.changed > 0 and "turned" in plan.why,
       f"colours that can't all be right are hints: {plan.solved and plan.solved.changed} folds turned")
+seen = reader.read(picture_array(lines_picture(plan.pattern))).pattern
+again = solve(seen)[0]
+check(again.solved and not again.solved.changed, f"colours that are right stay as read: {again.solved and again.solved.changed} folds turned")
 t = math.tan(math.pi / 8)
 kite = solve(Pattern([((0, 0), (1, t), "V"), ((0, 0), (t, 1), "V"), ((0, 0), (1, 1), "U")]))
 check(kite[0].solved and len(kite[0].pattern) == 2 and any(p.title == "Grey lines folded too" for p in kite),

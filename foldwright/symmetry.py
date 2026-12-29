@@ -41,7 +41,8 @@ class _Matcher:
 
     def match(self, pa, a, pb, b):
         """Best way to mirror the branch pa->a onto pb->b: (cost, {node: node}) or None."""
-        key = (pa, a, pb, b)
+        beside = getattr(self, "beside", False)
+        key = (pa, a, pb, b, beside)
         if key in self.memo:
             return self.memo[key]
         t = self.t
@@ -60,17 +61,23 @@ class _Matcher:
                 free = self.pair.get(a, b) == b and self.pair.get(b, a) == a and a not in self.single and b not in self.single
                 out = (cost, nodes) if free else None
             else:
+                # Which finger goes with which: like lengths, and where they point.  Mirrored limbs turn
+                # the opposite way from the limb they grow on; on a figure seen from the side, the same way.
+                turn = lambda n, q, back: t._angle(n, q) - t._angle(n, back)
+                gap = lambda x: abs((x + np.pi) % (2 * np.pi) - np.pi)
                 best = None
                 for perm in itertools.permutations(kb) if len(kb) <= 5 else [tuple(kb)]:
                     got = [self.match(a, x, b, y) for x, y in zip(ka, perm)]
                     if all(got):
                         c = sum(g[0] for g in got)
-                        if best is None or c < best[0]:
-                            best = (c, got)
+                        askew = 0.05 * t.total * sum(gap(turn(a, x, pa) + (-1 if beside else 1) * turn(b, y, pb))
+                                                     for x, y in zip(ka, perm)) / np.pi
+                        if best is None or c + askew < best[0]:
+                            best = (c + askew, c, got)
                 if best:
-                    for g in best[1]:
+                    for g in best[2]:
                         nodes.update(g[1])
-                    out = (cost + best[0], nodes)
+                    out = (cost + best[1], nodes)
         self.memo[key] = out
         return out
 

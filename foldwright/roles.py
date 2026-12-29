@@ -138,7 +138,20 @@ def guess(t, kind="auto", said=None):
         if kind == "auto" and (len(t.leaves) < 7 or said):
             return {}
         return {k: "branch" for k in range(len(t.limbs))}
-    twigs = lambda n, a: any(len(t.adj[v]) > 1 for v, _ in t.adj[a] if v != n)
+    def twigs(n, a, far=0.0):
+        """Does the limb n->a split, and split again?  A hand or a foot at its end doesn't count:
+        fingers or toes, short beside the limb that carries them."""
+        far += t.limbs[t.limb_between(n, a)].length
+        for v, _ in t.adj[a]:
+            if v == n or len(t.adj[v]) == 1:
+                continue
+            ends = [w for w, _ in t.adj[v] if w != a]
+            reach = far + t.limbs[t.limb_between(a, v)].length
+            longest = max(t.limbs[t.limb_between(v, w)].length for w in ends)
+            hand = all(len(t.adj[w]) == 1 for w in ends) and longest <= (.5 if len(ends) > 2 else .2) * reach
+            if not hand:
+                return True
+        return False
     off = [(n, x) for n, a, b in sym.pairs for x in (a, b)] + list(sym.singles)
     if kind == "auto" and any(twigs(n, a) for n, a in off):     # limbs that split and split again
         kind = "plant"

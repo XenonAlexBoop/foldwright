@@ -48,11 +48,32 @@ def ladder(full, edges):
     """Ways to leave out small tips, from none to nearly all: [(tips left, smallest share, wires, tips left out)].
 
     Tips of about equal length go together, so twins and the fingers of a hand are never split.
+    A figure with more ends than a sheet can take starts at the first way that fits, and gets
+    there gently: one hand's fingers (and its twin's) at a time.
     """
-    out = []
     size = lambda n: full.limbs[full.adj[n][0][1]].length
     heads = {k for k, r in getattr(full, "roles", {}).items() if r == "head"}      # a figure keeps its head
-    order = sorted((n for n in full.leaves if full.adj[n][0][1] not in heads), key=size)
+    out = _ladder(full, edges, size, [n for n in full.leaves if full.adj[n][0][1] not in heads])
+    if not out:                                         # so many mouth parts that some have to go too
+        out = _ladder(full, edges, size, list(full.leaves))
+    if not out:
+        raise engine.FigureError(f"That figure has {len(full.leaves)} ends and one sheet takes at most {engine.MAX_TIPS}. "
+                                 "Leave out some of the small parts.")
+    return out
+
+
+def _family(full, size, rest):
+    """The smallest tip with the others like it on the same joint, and on that joint's twin."""
+    first = rest[0]
+    joint = full.adj[first][0][0]
+    s = getattr(full, "symmetry", None)
+    joints = {joint, s.twin.get(joint, joint)} if s else {joint}
+    return [n for n in rest if full.adj[n][0][0] in joints and size(n) <= size(first) * 1.5]
+
+
+def _ladder(full, edges, size, order):
+    out = []
+    order = sorted(order, key=size)
     cut = []
     while True:
         left = list(edges)
@@ -68,10 +89,14 @@ def ladder(full, edges):
         ends = [q for e in left for q in e]
         count = sum(ends.count(q) == 1 for q in set(ends))
         rest = [n for n in order if n not in cut]
+        fits = count <= engine.MAX_TIPS
         if count < 3 or not rest or (out and size(cut[-1]) > .14 * full.total):
             break
-        if not out or count < out[-1][0]:
+        if fits and (not out or count < out[-1][0]):
             out.append((count, size(rest[0]) / full.total, left, list(cut)))
+        if not fits:
+            cut = cut + _family(full, size, rest)
+            continue
         last = size(rest[0])
         cut = cut + [n for n in rest if size(n) <= last * 1.15]
     return out

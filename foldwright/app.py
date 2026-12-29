@@ -35,10 +35,10 @@ from .widgets import Bubble, button, card, label, readable, restyle, tool
 PAPERS = {"Square, 15 cm": (15, 15), "Square, 20 cm": (20, 20), "Square, 30 cm": (30, 30), "Square, 50 cm": (50, 50),
           "A4 sheet": (21, 29.7), "Custom size": None}
 TOOLS = (("Pencil", "draw", "pencil", "P", "Draw a stroke"),
-         ("Move", "move", "move", "M", "Drag a joint"),
+         ("Move", "move", "move", "M", "Drag a joint, or draw a box round several and move them together"),
          ("Eraser", "erase", "eraser", "E", "Click a limb or shape to remove it"),
          ("Label", "label", "label", "L", "Say what each limb is, or drag it thicker"),
-         ("Symmetry", "symmetry", "symmetry", "S", "Drag along the body to set the axis, or click a limb to set its twin"))
+         ("Symmetry", "symmetry", "symmetry", "S", "Click one limb end, then its twin. Drag along the body to set the middle"))
 PATTERN_TOOLS = (("Mountain", "mountain", "mountain", "M", "Draw mountain folds (red)"),
                  ("Valley", "valley", "valley", "V", "Draw valley folds (blue)"),
                  ("Flip", "swap", "swap", "X", "Click a line to turn mountain into valley, or back"),
@@ -822,6 +822,10 @@ class Window(QMainWindow):
         self.sym_box.hide()
         self.sym_head.toggled.connect(self.sym_box.setVisible)
         d.addWidget(self.sym_box)
+        self.marks_btn = button("Clear my symmetry marks", self._clear_marks,
+                                tip="Forgets the pairs and the limbs you kept in the middle, and lets the app decide again")
+        self.marks_btn.hide()
+        d.addWidget(self.marks_btn)
         s.addWidget(box)
         s.addStretch()
 
@@ -863,7 +867,14 @@ class Window(QMainWindow):
     def _tidy(self):
         """Straighten the body, make both halves equal, and give straight legs a knee."""
         c = self.canvas
-        if self.tree is None or not self.tree.symmetry:
+        if self.tree is None or c.mode != "stick":
+            return
+        if not self.symmetric.isChecked():
+            self.symmetric.setChecked(True)             # tidying means making both halves match
+        if self.tree is None:
+            return
+        if not self.tree.symmetry:
+            self._hint("I can't see two matching sides yet. Press S, drag along the middle of the body, then press Tidy up again.")
             return
         new = roles.tidy(c.figure, self.tree)
         fig, t = new or copy.deepcopy(c.figure), self.tree
@@ -882,6 +893,31 @@ class Window(QMainWindow):
         c.lines.pop("stick", None)
         self._drawing_changed()
         self._hint("Done." + (" Straight legs and arms now have a joint." if knees else "") + " Undo brings your drawing back.")
+
+    def _match_again(self):
+        """A new drawing starts with left and right matched, whatever the last one had."""
+        self.symmetric.blockSignals(True)
+        self.symmetric.setChecked(True)
+        self.symmetric.blockSignals(False)
+
+    def _marks(self):
+        """What the person said about symmetry: (limbs kept on the axis, pairs)."""
+        c = self.canvas
+        if c.mode == "stick":
+            tips = set(c.figure.tips())
+            return len(c.figure.alone & tips), sum(a in tips and b in tips for a, b in c.figure.twins)
+        return len(c.marks.get("single", ())), len(c.marks.get("pairs", ())) + len(c.marks.get("double", ()))
+
+    def _clear_marks(self):
+        c = self.canvas
+        c.snapshot()
+        if c.mode == "stick":
+            c.figure.alone, c.figure.twins = set(), []
+        else:
+            for key in ("single", "pairs", "double"):
+                c.marks[key] = []
+        self._drawing_changed()
+        self._hint("Cleared. The app decides again which limbs are pairs. Undo brings your marks back.")
 
     def _tips_moved(self, k):
         if self.rungs and not self.tips.signalsBlocked():
@@ -985,11 +1021,19 @@ class Window(QMainWindow):
         k = [q[1] for q in TOOLS].index(t)
         if not self.tool_group.button(k).isEnabled():
             return
+        if t == "symmetry" and self.mode == "stick" and not self.symmetric.isChecked():
+            self.symmetric.setChecked(True)             # picking the tool means wanting pairs
         self.canvas.tool = t
         self.tool_group.button(k).setChecked(True)
         self.canvas.setCursor({"draw": Qt.CrossCursor, "move": Qt.OpenHandCursor}.get(t, Qt.PointingHandCursor))
         self.canvas.waiting = None
+        self.canvas.choose(())
+        self._status_shown(self.status.objectName())
         self._hint("")
+
+    def _status_shown(self, name):
+        """With the symmetry tool in hand the sheet explains itself; only a problem is said below too."""
+        self.status.setVisible(self.mode != "stick" or self.canvas.tool != "symmetry" or self.canvas.empty() or name == "error")
 
     def _hint(self, text):
         if self.mode == "pattern":
@@ -999,9 +1043,10 @@ class Window(QMainWindow):
             self.hint.setVisible(bool(text))
             return
         self.hint.setText(text or {
-            "symmetry": "Drag along the body to draw the axis of symmetry. Or click a limb to set its twin.",
+            "symmetry": "Click one limb end, then its twin. Drag along the body to move the middle. Press P to draw again.",
             "label": "Click a limb to say what it is. Drag outwards from it to make it thicker, inwards to make it thinner.",
-            "move": "Drag a joint.", "erase": "Click a limb or shape to remove it."}.get(self.canvas.tool, ""))
+            "move": "Drag a joint. To move several, drag a box around them first; Shift+click adds or removes one.",
+            "erase": "Click a limb or shape to remove it."}.get(self.canvas.tool, ""))
         self.hint.setVisible(bool(self.hint.text()))
 
     def _example(self, _):
@@ -1023,6 +1068,7 @@ class Window(QMainWindow):
             self.canvas.outlines, self.canvas.marks = copy.deepcopy(SHAPES[t] if isinstance(SHAPES[t][0], list) else [SHAPES[t]]), {}
         self.canvas.lines.pop(self.canvas.mode, None)
         self.wanted = None
+        self._match_again()
         self._drawing_changed()
         self.saved = self._content()                    # an untouched example is nothing to lose
 
@@ -1041,6 +1087,7 @@ class Window(QMainWindow):
             text, name = f"{n} folds, and every point can lie flat. Ready.", "soft"
         self.status.setText(text)
         restyle(self.status, name)
+        self._status_shown(name)
         self.suggest_btn.setEnabled(any(kind in ("odd", "end") for _, kind, _ in c.problems))
         self.swap_btn.setEnabled(bool(n))
         self.underlay.setEnabled(c.picture is not None)
@@ -1102,7 +1149,7 @@ class Window(QMainWindow):
         if self.mode == "pattern":
             return self._pattern_changed()
         c = self.canvas
-        c.skeleton = c.symmetry = c.parts = None
+        c.skeleton = c.symmetry = c.parts = c.twin = None
         c.limbs, c.owner = [], {}
         c.skipped, self.rungs = set(), []
         G, self.tree = self._show_cost(), None
@@ -1121,10 +1168,13 @@ class Window(QMainWindow):
                 source = (nodes, edges, names, pair, single, _)
                 tree = grow_tree(source, edges, (), self.symmetric.isChecked(), self.line())
                 self.tree = tree
+                if self.symmetric.isChecked():
+                    mirror = tree.symmetry.twin if tree.symmetry else {}
+                    c.twin = {n: mirror.get(n) for n in tree.leaves}
                 if c.mode == "stick":
                     self._show_limbs(tree)
                 self.rungs = ladder(tree, edges)
-                all_ = self.rungs[0][0]
+                drawn = len(tree.leaves)
                 rung = suggested(self.rungs, G) if self.wanted is None else min(self.rungs, key=lambda r: abs(r[0] - self.wanted))
                 if rung[3]:
                     tree = grow_tree(source, rung[2], rung[3], self.symmetric.isChecked(), self.line(), tree)
@@ -1134,8 +1184,8 @@ class Window(QMainWindow):
                 self.tips.setRange(0, len(self.rungs) - 1)
                 self.tips.setValue(len(self.rungs) - 1 - self.rungs.index(rung))
                 self.tips.blockSignals(False)
-                self.tips_text.setText(f"Fold {n} of {all_} limb ends" + (", the rest are pale in your drawing" if n < all_ else "") if len(self.rungs) > 1
-                                       else f"{all_} limb ends")
+                self.tips_text.setText(f"Fold {n} of {drawn} limb ends" + (", the rest are pale in your drawing" if n < drawn else "")
+                                       if len(self.rungs) > 1 or n < drawn else f"{n} limb ends")
                 if sym:
                     axis = [k for k in tree.leaves if sym.twin[k] == k]
                     pairs = (n - len(axis)) // 2
@@ -1144,18 +1194,29 @@ class Window(QMainWindow):
                             + (f", and {len(axis)} on the axis." if axis else "."))
                     self._show_symmetry(tree, sym)
                 elif self.symmetric.isChecked():
-                    text = "No left and right pairs found."
+                    text = "No left and right pairs found. To show me the middle, press S and drag along the body."
+                else:
+                    text = "Left and right are not being matched, so there is no axis. Press Tidy up my drawing, or tick it under Symmetry."
                 if c.mode == "shape" and len(c.outlines) == 1:
                     text += " Tip: draw the body, each leg and each fin as separate outlines. They may overlap."
                 if c.mode == "stick":
                     kind = roles.KINDS.get(tree.kind, "")
-                    text = ((f"It looks like {kind[0].lower() + kind[1:]}. " if c.figure.kind == "auto" and tree.roles else "")
-                            + "Right-click a limb to say what it is (dark labels are yours, grey ones are guesses). " + text)
+                    about = ((f"It looks like {kind[0].lower() + kind[1:]}. " if c.figure.kind == "auto" and tree.kind != "auto" and tree.roles else "")
+                             + "Right-click a limb to say what it is (dark labels are yours, grey ones are guesses). ")
+                    text = (about if sym else "") + text         # something to fix comes first, on its own
+                kept = self._marks()[0]
+                if sym and kept > 1:
+                    text = text.replace("Right-click a limb to say what it is (dark labels are yours, grey ones are guesses). ", "")
+                    text += f" You kept {kept} limb ends in the middle, so they get no twin (Clear my symmetry marks undoes that)."
+                if drawn > engine.MAX_TIPS:
+                    text = (f"{drawn} limb ends drawn, and one sheet takes at most {engine.MAX_TIPS}: the smallest are left out (pale). "
+                            + text.replace("Right-click a limb to say what it is (dark labels are yours, grey ones are guesses). ", ""))
         except engine.FigureError as e:
             text, name = str(e), "error"
             if c.mode == "shape":
                 text, name = "This shape has no separate limbs, so it will use the outline fold.", "soft"
-        self.tidy_btn.setEnabled(self.tree is not None and self.tree.symmetry is not None)
+        self.tidy_btn.setEnabled(self.tree is not None and c.mode == "stick")
+        self.marks_btn.setVisible(any(self._marks()))
         self.tips.setVisible(len(self.rungs) > 1)
         self.tips_text.setVisible(bool(self.rungs))
         self.axis_btn.setText("Find the axis automatically" if c.mode in c.lines else "Draw the axis yourself")
@@ -1163,6 +1224,7 @@ class Window(QMainWindow):
         self.axis.setEnabled(self.symmetric.isChecked())
         self.status.setText(text)
         restyle(self.status, name)
+        self._status_shown(name)
         c.update()
         self._refresh()
         self._touch()
@@ -1983,6 +2045,7 @@ class Window(QMainWindow):
         self.paint.clear()
         self.paint.forget()
         self.path, self.saved, self.wanted = None, None, None
+        self._match_again()
         self.go(0)
         self.set_mode(mode or self.mode)
         self.set_tool("draw")

@@ -8,7 +8,8 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt  # noqa: E402
+from PySide6.QtGui import QMouseEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QDialog, QFileDialog, QInputDialog, QMessageBox  # noqa: E402
 
@@ -267,6 +268,196 @@ worker.wanted, worker.waiting = a, False
 a.frames = once
 worker._animate([a, b, c])
 check(made == [c, a, b], "an option that is waited for goes ahead of one in the making")
+
+# -- symmetry that can be seen and mended, and drawings with more ends than one sheet takes
+from foldwright import engine, planner  # noqa: E402
+
+w = window("alien")
+w._from_gallery("Cat")
+w.symmetric.setChecked(False)
+check(w.tidy_btn.isEnabled() and "not being matched" in w.status.text(), "with matching off, the app says so and Tidy can still be pressed")
+w._tidy()
+check(w.symmetric.isChecked() and w.tree.symmetry is not None, "Tidy turns matching on again")
+tip = max(w.canvas.figure.tips(), key=lambda n: abs(w.canvas.figure.nodes[n][0]))
+w.canvas.mark(tip, "axis")
+w.canvas.mark(next(n for n in w.canvas.figure.tips() if n != tip), "axis")
+check(not w.marks_btn.isHidden(), "symmetry marks can be cleared")
+w._clear_marks()
+check(not w.canvas.figure.alone and w.marks_btn.isHidden(), "and clearing them leaves none")
+
+hands = sorted(w.canvas.figure.tips(), key=lambda n: w.canvas.figure.nodes[n][0])
+f = w.canvas.figure
+for tip in hands:                                       # fingers on every end
+    x, y, _ = f.nodes[tip]
+    for dx, dy in ((-30, 22), (0, 36), (30, 22), (36, -6), (-36, -6)):
+        f.add_stroke([(x, y), (x + dx, y + dy)])
+w._drawing_changed()
+drawn = len(w.tree.leaves) if w.tree else 0
+check(drawn > engine.MAX_TIPS and w.rungs and w.rungs[0][0] <= engine.MAX_TIPS,
+      f"{drawn} limb ends: the smallest are left out instead of refusing the drawing")
+check("left out" in w.status.text() and "rest are pale" in w.tips_text.text() and w.tidy_btn.isEnabled(), "and the app says which")
+
+w = window("fingers")
+w._from_gallery("Cat")
+w._tidy()
+f = w.canvas.figure
+import math  # noqa: E402
+for tip in f.tips():                                    # four fingers, fanned, on every end that sticks out sideways
+    x, y, _ = f.nodes[tip]
+    px, py, _ = f.nodes[f.neighbours(tip)[0]]
+    a = math.atan2(y - py, x - px)
+    for i in range(4):
+        f.add_stroke([(x, y), (x + 45 * math.cos(a + (i - 1.5) * .6), y + 45 * math.sin(a + (i - 1.5) * .6))])
+w._drawing_changed()
+
+
+def closest(g):
+    return min(math.dist(g.nodes[a][:2], g.nodes[b][:2]) for a in g.tips() for b in g.tips() if a < b)
+
+
+before = closest(w.canvas.figure)
+w._tidy()
+check(closest(w.canvas.figure) > .7 * before, "Tidy keeps fingers apart: each goes with its mirror image")
+
+# -- hands and feet are not a plant, and a new drawing starts matched
+from foldwright.figure import Figure  # noqa: E402
+
+
+def sticks(*paths):
+    f = Figure()
+    ids = {}
+    for path in paths:
+        for q in path:
+            ids.setdefault(q, ids.get(q) or f._add(*q))
+        f.edges += [[ids[a], ids[b]] for a, b in zip(path, path[1:])]
+    return f
+
+
+def kind_of(f):
+    source = planner.read_drawing(dict(mode="stick", figure=f, stout=.3))
+    return planner.grow_tree(source, source[1]).kind
+
+
+legs = []                                               # a beast whose legs have a spur and three toes
+for x in (-100, 100):
+    for y in (-1, 1):
+        legs += [[(x, 0), (x, 90 * y), (x + 20, 170 * y)], [(x, 90 * y), (x + 35, 100 * y)]]
+        legs += [[(x + 20, 170 * y), (x + 20 + dx, (170 + dy) * y)] for dx, dy in ((-18, 16), (0, 24), (18, 16))]
+beast = sticks([(-220, 0), (-100, 0), (100, 0), (240, 0)], *legs)
+check(kind_of(beast) != "plant", "legs ending in spurs and toes are not taken for a plant")
+twigs = []
+for y in (-60, -160):
+    for x in (-1, 1):
+        fork = (90 * x, y - 40)
+        twigs += [[(0, y), fork, (150 * x, y - 50), (200 * x, y - 40)], [(150 * x, y - 50), (170 * x, y - 100)],
+                  [fork, (80 * x, y - 110)]]
+check(kind_of(sticks([(0, 100), (0, -60), (0, -160), (0, -260)], *twigs)) == "plant", "branches that fork again and again still are")
+
+w = window("fresh")
+w._from_gallery("Cat")
+w.symmetric.setChecked(False)
+w._from_gallery("Bird")
+check(w.symmetric.isChecked(), "a new drawing starts with left and right matched")
+w.symmetric.setChecked(False)
+check("let the app guess" not in w.status.text(), "no nonsense about what it looks like")
+
+# -- the symmetry tool: click one end, then its twin
+w = window("pairs")
+w._from_gallery("Cat")
+c = w.canvas
+w.symmetric.setChecked(False)
+w.set_tool("symmetry")
+app.processEvents()
+check(w.symmetric.isChecked() and c.twin and w.status.isHidden(), "picking the symmetry tool turns matching on and clears the text below")
+
+
+def spot(n):
+    o, k = c._view()
+    return QPoint(round(o.x() + c.figure.nodes[n][0] * k), round(o.y() + c.figure.nodes[n][1] * k))
+
+
+def click(n):
+    QTest.mouseClick(c, Qt.LeftButton, Qt.NoModifier, spot(n))
+    app.processEvents()
+
+
+a, b = next((n, m) for n, m in c.twin.items() if m not in (None, n))
+click(a)
+check(c.waiting == a and not c.figure.twins, "the first click picks an end, with no menu")
+click(a)
+check(c.waiting is None and not c.figure.twins, "the same end again cancels")
+click(a)
+QTest.keyClick(c, Qt.Key_Escape)
+check(c.waiting is None, "so does Esc")
+click(a)
+click(b)
+check(c.figure.twins == [[a, b]] and c.twin[a] == b, "the second click makes the pair")
+drawing = w.drawing_text()
+lone = next(n for n, m in c.twin.items() if m == n)
+c.pair(a, lone)
+check(w.drawing_text() == drawing and "can't be a pair" in w.hint.text(), "an impossible pair is refused and nothing changes")
+w.grab()
+w.set_tool("draw")
+check(not w.status.isHidden(), "the text comes back with the pencil")
+
+# -- the Move tool: a box round several joints, then all of them together
+w = window("group")
+w._from_gallery("Cat")
+c = w.canvas
+w.set_tool("move")
+app.processEvents()
+
+
+def screen(x, y):
+    o, k = c._view()
+    return QPoint(round(o.x() + x * k), round(o.y() + y * k))
+
+
+def drag(a, b, mods=Qt.NoModifier):
+    QTest.mousePress(c, Qt.LeftButton, mods, screen(*a))
+    move = QMouseEvent(QEvent.MouseMove, QPointF(screen(*b)), QPointF(screen(*b)), Qt.NoButton, Qt.LeftButton, mods)
+    app.sendEvent(c, move)
+    QTest.mouseRelease(c, Qt.LeftButton, mods, screen(*b))
+    app.processEvents()
+
+
+def places():
+    return {n: tuple(v[:2]) for n, v in c.figure.nodes.items()}
+
+
+def moved(before):
+    return {n: (round(places()[n][0] - x), round(places()[n][1] - y)) for n, (x, y) in before.items() if places()[n] != (x, y)}
+
+
+xs = [v[0] for v in c.figure.nodes.values()]
+ys = [v[1] for v in c.figure.nodes.values()]
+right = {n for n, v in c.figure.nodes.items() if v[0] > 0}
+drag((1, min(ys) - 25), (max(xs) + 25, max(ys) + 25))
+check(c.chosen() == right and "joints selected" in w.hint.text(), "a box chooses the joints inside it")
+before = places()
+some = next(iter(right))
+drag(before[some], (before[some][0] + 40, before[some][1] - 30))
+shift = moved(before)
+check(set(shift) == right and len(set(shift.values())) == 1, "dragging one of them moves them all, and only them")
+c.undo()
+app.processEvents()
+check(not moved(before) and c.chosen() == right, "one Undo puts them all back, still chosen")
+other = next(n for n in c.figure.nodes if n not in right)
+spot = places()[other]
+QTest.mouseClick(c, Qt.LeftButton, Qt.ShiftModifier, screen(*spot))
+check(c.chosen() == right | {other}, "Shift+click adds a joint")
+QTest.mouseClick(c, Qt.LeftButton, Qt.ShiftModifier, screen(*spot))
+check(c.chosen() == right, "and takes it out again")
+QTest.keyClick(c, Qt.Key_Escape)
+check(not c.chosen(), "Esc lets go")
+n = len(c.history)
+before = places()
+drag(before[other], (before[other][0] + 30, before[other][1]))
+check(list(moved(before)) == [other] and len(c.history) == n + 1, "a single joint still moves on its own")
+QTest.keyClick(c, Qt.Key_A, Qt.ControlModifier)
+check(c.chosen() == set(c.figure.nodes), "Ctrl+A chooses everything")
+w.set_tool("draw")
+check(not c.chosen(), "another tool lets go")
 
 print("failures:", check.bad)
 sys.exit(1 if check.bad else 0)

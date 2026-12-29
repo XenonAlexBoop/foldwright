@@ -133,9 +133,8 @@ class Figure:
         old_edges = [list(e) for e in self.edges]
         old_nodes = set(self.nodes)
         start = self._anchor(S[0]) if old_nodes else None
-        end = self._anchor(S[-1]) if old_nodes else None
-        if start is not None and end is not None and end in self.component(start):
-            end = None                                  # would close a loop
+        own = self.component(start) if start is not None else ()       # joining there would close a loop
+        end = self._anchor(S[-1], avoid=own) if old_nodes else None
         ids = [start if start is not None else self._add(*S[0])]
         ids += [self._add(*p) for p in S[1:-1]]
         ids.append(end if end is not None else self._add(*S[-1]))

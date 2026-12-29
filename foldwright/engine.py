@@ -108,7 +108,8 @@ class Tree:
         return t
 
 
-MAX_TIPS = 24
+MAX_TIPS = 24           # limb ends one sheet can take
+MAX_DRAWN = 96          # limb ends a drawing may have; over MAX_TIPS the smallest are left out (planner.ladder)
 
 
 def build_tree(nodes, edges, names=None, min_part=0.006, join=0.0):
@@ -194,8 +195,8 @@ def build_tree(nodes, edges, names=None, min_part=0.006, join=0.0):
         tree = Tree({n: p for n, p in tree.pos.items() if n in used}, rest, names)
     if len(tree.leaves) < 3:
         raise FigureError("The figure needs at least three ends (for example a head and two legs).")
-    if len(tree.leaves) > MAX_TIPS:
-        raise FigureError(f"That figure has {len(tree.leaves)} ends. The limit is {MAX_TIPS}; "
-                          "beyond that the paper gets too thick to fold.")
+    if len(tree.leaves) > MAX_DRAWN:
+        raise FigureError(f"That figure has {len(tree.leaves)} ends, too many to work with. "
+                          f"One sheet takes at most {MAX_TIPS}.")
     tree.dropped = sorted(drawn - set(tree.leaves))
     return tree

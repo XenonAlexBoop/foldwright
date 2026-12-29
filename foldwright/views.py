@@ -187,6 +187,8 @@ class Card(QPushButton):
         self.setCursor(Qt.PointingHandCursor)
         self.setMinimumHeight(126)
         self.setAccessibleName(plan.title + ". " + ", ".join(plan.stats))
+        if plan.model and getattr(plan, "gridded", False) and not hasattr(plan, "thumbnail"):
+            self.setToolTip(grid_words(plan))
         self.setStyleSheet("background: transparent; border: none;")
         self.plan = plan
         self.pic = None
@@ -228,6 +230,8 @@ class Card(QPushButton):
         p.setBrush(theme.q("stage"))
         p.drawRoundedRect(QRectF(10, 10, 116, self.height() - 20), 8, 8)
         p.drawPixmap(QPointF(12, (self.height() - 112) / 2), self.pic)
+        if self.plan.model and getattr(self.plan, "gridded", False) and not hasattr(self.plan, "thumbnail"):
+            grid_badge(p, QRectF(14, 14, 30, 30), self.plan.turned, self.plan.axis and self.plan.axis_name)
         x, w = 138, self.width() - 150
         p.setPen(theme.q("text"))
         draw.font(p, 16, True)
@@ -253,6 +257,45 @@ class Card(QPushButton):
             p.setPen(colour)
             p.drawText(QRectF(cx, 99, tw, 19), Qt.AlignCenter, text)
             cx += tw + 5
+
+
+def grid_badge(p, r, turned, axis=None):
+    """A tiny sheet showing which way the grid runs and, as a thick line, where the axis of symmetry is.
+    axis: "edge to edge", "corner to corner" or nothing."""
+    p.save()
+    p.setPen(Qt.NoPen)
+    p.setBrush(theme.q("surface"))
+    p.drawRoundedRect(r.adjusted(-2, -2, 2, 2), 5, 5)
+    s = r.adjusted(2, 2, -2, -2)
+    x, y, w = s.x(), s.y(), s.width()
+    p.setPen(pen(theme.q("muted"), .9))
+    if turned:
+        for q in (.5, 1.0, 1.5):
+            d = q * w
+            a = min(d, w)
+            b = d - a
+            p.drawLine(QPointF(x + a, y + b), QPointF(x + b, y + a))                    # one diagonal family
+            p.drawLine(QPointF(x + w - a, y + b), QPointF(x + w - b, y + a))            # and the other
+    else:
+        for q in (.25, .5, .75):
+            p.drawLine(QPointF(x + q * w, y), QPointF(x + q * w, y + w))
+            p.drawLine(QPointF(x, y + q * w), QPointF(x + w, y + q * w))
+    p.setPen(pen(theme.q("text"), 1.3))
+    p.setBrush(Qt.NoBrush)
+    p.drawRect(s)
+    if axis:
+        p.setPen(pen(draw.COLOUR, 3.2))
+        if axis == "edge to edge":
+            p.drawLine(QPointF(x + w / 2, y), QPointF(x + w / 2, y + w))
+        else:
+            p.drawLine(QPointF(x, y + w), QPointF(x + w, y))
+    p.restore()
+
+
+def grid_words(plan):
+    """What the badge of an option says, in words."""
+    words = "Diagonal grid" if plan.turned else "Straight grid"
+    return words + (f", symmetry {plan.axis_name}" if plan.axis else ", no symmetry")
 
 
 def figure_picture(figure, size=104, scale=3):

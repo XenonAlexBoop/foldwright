@@ -1358,8 +1358,9 @@ class Window(QMainWindow):
             return
         if self.worker is not None:                     # the computer's time is better spent on this
             self.worker.halt = True
-        G = max(p.G for p in self.plans if p.model)
-        w = self.improver = Improver(self.job, min(len(p.creases) for p in self.plans if p.model and p.G == G), self)
+        straight = [p for p in self.plans if p.model and not p.turned]      # that is what it compares
+        G = max(p.G for p in straight)
+        w = self.improver = Improver(self.job, min(len(p.creases) for p in straight if p.G == G), self)
         w.said.connect(self.easier_note.setText)
         w.ready.connect(self._easier_found)
         w.nothing.connect(lambda: self._stop_easier("I compared dozens of versions, and none is easier than what you already have."))
@@ -1468,6 +1469,8 @@ class Window(QMainWindow):
         head.addStretch()
         head.addWidget(label("↑ ↓ to choose", "small", wrap=False))
         left.addLayout(head)
+        left.addWidget(label("The little square on each picture shows the grid, straight or diagonal. Its thick line is the axis "
+                             "of symmetry: edge to edge or corner to corner.", "small"))
         self.note = label("Still working out more detailed options. This can take a minute; you can look around meanwhile.", "soft")
         self.note.hide()
         left.addWidget(self.note)
@@ -1585,9 +1588,13 @@ class Window(QMainWindow):
             return
         s = Step("", "", "finish", {"done": 0, "slim": 0.0}) if k == 2 else \
             next(s for s in reversed(plan.steps) if s.kind == ("finish", "sheet")[k])
+        if k == 1:
+            s = Step(s.title, s.text, s.kind, {**s.data, "axis": True})
         self.big.show_step(plan, s, False)
         self.caption.setText(("The folded paper in the pose from your drawing. Drag to turn it.",
-                              f"Every crease is a line of the {plan.G} × {plan.G} grid or a diagonal through its corners. Red is mountain, blue is valley."
+                              (f"Every crease is a line of a grid that runs corner to corner, or a straight line through its crossings. Red is mountain, blue is valley."
+                               if plan.turned else
+                               f"Every crease is a line of the {plan.G} × {plan.G} grid or a diagonal through its corners. Red is mountain, blue is valley.")
                               + (" The wide grey line is the axis of symmetry." if plan.axis else ""),
                               "The folded base, straight after closing. Then each limb is bent into place. Drag to turn it.")[k])
 

@@ -240,17 +240,16 @@ def _map(p, box, plan, made, turn, u, title):
     mid = (mesh.flat.min(0) + mesh.flat.max(0)) / 2
     c, s = math.cos(turn), math.sin(turn)
     R = np.array([[c, -s], [s, c]])
-    corners = (np.array([[x, y] for x in (mesh.flat[:, 0].min(), mesh.flat[:, 0].max())
-                         for y in (mesh.flat[:, 1].min(), mesh.flat[:, 1].max())]) - mid) @ R.T
+    sheet = np.array(plan.corners, float)
+    corners = (sheet - mid) @ R.T
     k = min(inner.width(), inner.height()) / float(np.ptp(corners, 0).max())
 
     def at(v):
         q = (np.asarray(v, float) - mid) @ R.T
         return QPointF(inner.center().x() + q[0] * k, inner.center().y() - q[1] * k)
-    lo, hi = mesh.flat.min(0), mesh.flat.max(0)
     p.setPen(pen(INK, 1.2 * u))
     p.setBrush(PAPER["front"].lighter(122))
-    p.drawPolygon(QPolygonF([at(q) for q in (lo, (hi[0], lo[1]), hi, (lo[0], hi[1]))]))
+    p.drawPolygon(QPolygonF([at(q) for q in sheet]))
     act, before = made["act"], made["before"]
     faint = QColor(INK)
     faint.setAlphaF(.16)

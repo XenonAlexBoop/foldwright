@@ -10,6 +10,11 @@ p goes to the point `depth` units from the figure's centre towards the winning t
 height rises and falls across the direction of travel, up to the thickness of the drawn body.  Because all numbers
 are whole, every crease is a grid line, a half line, or a 45 degree line through grid points.
 Paper with negative depth belongs to no limb and is pleated away along the longest one.
+
+The sheet may also be turned 45 degrees to the grid, so that the grid runs corner to corner.  All of
+the above stays as it is: the paper is then the diamond |x - M| + |y - M| <= M of the lattice.  Its side
+is M * sqrt(2) squares, its corners are the middles of the lattice's sides, and M is even, so that
+its edges run along triangle sides.
 """
 from __future__ import annotations
 
@@ -27,8 +32,8 @@ from .engine import FigureError
 class _Layout:
     """Tip positions written as fixed + free variables, so mirror twins stay twins."""
 
-    def __init__(self, n, partner, axis):
-        self.n, self.axis = n, axis
+    def __init__(self, n, partner, axis, turned=False):
+        self.n, self.axis, self.turned = n, axis, turned
         self.expr = [None] * n          # (coef rows for x, y) over [vars..., N]
         cols = 0
         self.free = []
@@ -55,6 +60,18 @@ class _Layout:
     def points(self, q, N):
         return self.C @ np.r_[q, N]
 
+    def walls(self, N):
+        """A turned sheet as rows A q <= b on the free numbers, in a lattice N units a side."""
+        if not self.turned:
+            return np.zeros((0, self.vars)), np.zeros(0)
+        A, b = [], []
+        for sx in (-1, 1):
+            for sy in (-1, 1):
+                row = sx * self.C[:, 0] + sy * self.C[:, 1]
+                A.append(row[:, :-1])
+                b.append((.5 + .5 * sx + .5 * sy) * N - row[:, -1] * N)
+        return np.vstack(A), np.concatenate(b)
+
 
 def _choices(P, pi, pj):
     d = P[pi] - P[pj]
@@ -69,6 +86,8 @@ def _biggest(lay, D, starts, rng, tries):
     pi, pj = np.triu_indices(n, 1)
     results = []
     pool = [np.asarray(s, float) for s in starts]
+    W, w = lay.walls(1.0)
+    W = np.c_[W, np.zeros(len(w))]                      # the walls don't move with the scale
     for k in range(tries):
         if k < len(pool):
             P = pool[k]
@@ -84,7 +103,7 @@ def _biggest(lay, D, starts, rng, tries):
             b = row[:, -1]
             c = np.zeros(lay.vars + 1)
             c[-1] = -1
-            r = linprog(c, A_ub=A, b_ub=b, bounds=[(0, 1)] * lay.vars + [(0, None)], method="highs")
+            r = linprog(c, A_ub=np.vstack([A, W]), b_ub=np.r_[b, w], bounds=[(0, 1)] * lay.vars + [(0, None)], method="highs")
             if r.status or r.x[-1] <= best + 1e-9:
                 break
             best = r.x[-1]
@@ -126,24 +145,26 @@ def _snap(lay, L, G, P, odd):
             for k, v in lay.expr[i][a].items():
                 if k != "N":
                     low[k] = odd[i]
+    W, w = lay.walls(G)
     for _ in range(4):
         ax, sg = _choices(P, pi, pj)
         row = sg[:, None] * (lay.C[pi, ax] - lay.C[pj, ax])
         lo = L[pi, pj] - row[:, -1] * G
         # first the smallest total shortfall, so a near miss can improve its choices
         A = np.c_[row[:, :-1], np.eye(len(pi))]
-        r = linprog(np.r_[np.zeros(lay.vars), np.ones(len(pi))], A_ub=-A, b_ub=-lo,
+        r = linprog(np.r_[np.zeros(lay.vars), np.ones(len(pi))], A_ub=np.vstack([-A, np.c_[W, np.zeros((len(w), len(pi)))]]), b_ub=np.r_[-lo, w],
                     bounds=[(q, G - q) for q in low] + [(0, None)] * len(pi), method="highs")
         if r.status:
             return None
         Q = lay.points(r.x[:lay.vars], G)
         if r.fun < 1e-7:
-            res = milp(np.zeros(lay.vars), constraints=LinearConstraint(2 * row[:, :-1], lo - row[:, :-1] @ low, np.inf),
+            inside = [LinearConstraint(2 * W, -np.inf, w - W @ low)] if len(w) else []
+            res = milp(np.zeros(lay.vars), constraints=[LinearConstraint(2 * row[:, :-1], lo - row[:, :-1] @ low, np.inf), *inside],
                        integrality=np.ones(lay.vars), bounds=Bounds(0, (G - 2 * low) / 2), options={"time_limit": 1.0})
             if res.x is not None:
                 Q = np.rint(lay.points(2 * np.rint(res.x) + low, G)).astype(int)
                 sep = np.abs(Q[pi] - Q[pj]).max(1)
-                if (sep >= L[pi, pj]).all() and Q.min() >= 0 and Q.max() <= G and (Q % 2 == np.asarray(odd)[:, None]).all():
+                if (not lay.turned or (np.abs(Q - G // 2).sum(1) <= G // 2).all()) and (sep >= L[pi, pj]).all() and Q.min() >= 0 and Q.max() <= G and (Q % 2 == np.asarray(odd)[:, None]).all():
                     return Q
             return None
         if np.abs(Q - P).max() < 1e-9:
@@ -160,7 +181,7 @@ def _tip_distances(tree, lengths):
     return L
 
 
-def layouts(tree, M, partner=None, axis=None, want=10, seeds=None, goal=None):
+def layouts(tree, M, partner=None, axis=None, want=10, seeds=None, goal=None, turned=False):
     """Good layouts on a sheet of 2M x 2M cells: up to `want` of [(tip positions, limb lengths, scale)], in cells.
 
     goal: the length each limb should have, if not as drawn.  scale: cells per drawn unit, halved.
@@ -168,7 +189,7 @@ def layouts(tree, M, partner=None, axis=None, want=10, seeds=None, goal=None):
     """
     out = []
     for seed in seeds or range(1, 3 if M < 8 else 6):
-        for found in _try_layout(tree, M, partner, axis, seed, goal):
+        for found in _try_layout(tree, M, partner, axis, seed, goal, turned=turned):
             if not any(np.array_equal(found[0], f[0]) and np.array_equal(found[1], f[1]) for f in out):
                 out.append(found)
     return sorted(out, key=lambda q: _unlike(q[1], goal if goal is not None else [e.length for e in tree.limbs], tree, M))[:want]
@@ -221,7 +242,7 @@ def _rounded(size, s, twin, tree, axis, partner, M):
     return cells
 
 
-def _try_layout(tree, M, partner, axis, seed, goal, tests=14, want=3):
+def _try_layout(tree, M, partner, axis, seed, goal, tests=14, want=3, turned=False):
     rng = np.random.default_rng(seed)
     n, G = len(tree.leaves), 2 * M
     goal = np.array([e.length for e in tree.limbs] if goal is None else goal, float)
@@ -229,7 +250,7 @@ def _try_layout(tree, M, partner, axis, seed, goal, tests=14, want=3):
     for (i, j), path in tree.paths.items():
         D0[i, j] = sum(goal[tree.limb_between(a, b)] for (a, _), (b, _) in zip(path, path[1:]))
     full = D0.max()
-    lay = _Layout(n, partner, axis)
+    lay = _Layout(n, partner, axis, turned)
     ring = np.array([[.5 + .5 * math.cos(a), .5 + .5 * math.sin(a)] for a in np.arange(n) * 2 * math.pi / n])
     found = _biggest(lay, D0 / full, [ring], rng, 40)
     if not found:
@@ -314,12 +335,40 @@ class GridPattern:
     coordinates have equal parity; ridges can only run there.
     """
 
-    def __init__(self, tree, points, cells, M, axis=None, partner=None, height=1):
+    turned = False                  # is the grid turned 45 degrees to the sheet?
+
+    def __init__(self, tree, points, cells, M, axis=None, partner=None, height=1, turned=False):
+        if turned and M % 2:
+            raise FigureError("A turned grid needs an even number of squares.")
+        self.turned = turned
         self.tree, self.points, self.cells = tree, np.asarray(points), np.asarray(cells)
         self.M, self.G, self.axis, self.partner = M, 2 * M, axis, partner
         self.height = height            # tallest pleat, in squares
         self._fold()
         self._crease()
+
+    # -- the sheet, seen from the lattice
+    @property
+    def side(self):
+        """The side of the sheet, in squares of the grid."""
+        return self.M * math.sqrt(2) if self.turned else self.G
+
+    @property
+    def corners(self):
+        """The sheet's corners on the lattice: bottom left, bottom right, top right, top left."""
+        G, M = self.G, self.M
+        return [(0, M), (M, 0), (G, M), (M, G)] if self.turned else [(0, 0), (G, 0), (G, G), (0, G)]
+
+    def at(self, v):
+        """Where lattice point v is on the sheet held upright, in the same units: 0 to G both ways."""
+        if not self.turned:
+            return (v[0], v[1])
+        return (v[0] - v[1] + self.M, v[0] + v[1] - self.M)
+
+    def across(self, q, along):
+        """The grid line x = q (along 0) or y = q (along 1), from edge to edge of the sheet."""
+        a, b = (0, self.G) if not self.turned else (self.M - min(q, self.G - q), self.M + min(q, self.G - q))
+        return ((q, a), (q, b)) if along == 0 else ((a, q), (b, q))
 
     def _fold(self):
         t, G = self.tree, self.G
@@ -397,6 +446,8 @@ class GridPattern:
                 a, b, c, d = (i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)
                 pair = ((a, b, c), (a, c, d)) if even(i, j) else ((a, b, d), (b, c, d))
                 for tri in pair:
+                    if self.turned and abs(sum(v[0] for v in tri) / 3 - self.M) + abs(sum(v[1] for v in tri) / 3 - self.M) > self.M:
+                        continue                # off the sheet
                     odd = next(v for v in tri if not even(*v))
                     ex = next(v for v in tri if v != odd and v[1] == odd[1])
                     ey = next(v for v in tri if v != odd and v[0] == odd[0])
@@ -488,7 +539,7 @@ class GridPattern:
         self.z = np.zeros((self.G + 1, self.G + 1), int)
         for i in range(self.G + 1):
             for j in range(self.G + 1):
-                q = far[find((i, j))] % (2 * H)
+                q = far.get(find((i, j)), 0) % (2 * H)     # off the sheet: flat
                 self.z[i, j] = min(q, 2 * H - q)
         for a, b in steps:
             if abs(int(self.z[a]) - int(self.z[b])) != 1:
@@ -623,7 +674,7 @@ class GridPattern:
         I, J = E.T
         L = np.linalg.norm(flat[I] - flat[J], axis=1)
         N = len(V)
-        deg = np.bincount(np.r_[I, J], minlength=N)[:, None].astype(float)
+        deg = np.maximum(1, np.bincount(np.r_[I, J], minlength=N))[:, None].astype(float)
         X, out = flat.copy(), [flat]
         for q in range(1, count + 1):
             t = q / count
@@ -652,8 +703,9 @@ class GridPattern:
                 for v, w in ((a, b), (b, a)):
                     at[v].append((math.atan2(w[1] - v[1], w[0] - v[0]), mv))
         bad = 0
+        rim = {v for e, (mv, role) in self.edges.items() if role == "rim" for v in e}
         for v, es in at.items():
-            if v[0] in (0, self.G) or v[1] in (0, self.G):
+            if v in rim:
                 continue
             es.sort()
             m = sum(1 if q == "M" else -1 for _, q in es)

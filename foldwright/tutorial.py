@@ -32,6 +32,7 @@ class Plan:
     animated = False            # is there a closing to watch?
     printable = False           # is there a crease pattern to print and export?
     gridded = True              # do the folds sit on a G x G grid?
+    turned = False              # does the grid run corner to corner?
 
     def __init__(self, paper_cm):
         self.sheet = paper_cm
@@ -39,6 +40,29 @@ class Plan:
         self.paper_cm = (side, side)        # everything is folded from a square
         self.cell = side / self.G
         self.flip, self.axis, self.paper = set(), None, (1.0, 1.0)
+
+    # -- the sheet, seen from the grid.  Folds are given in grid coordinates; a turned grid turns them.
+    @property
+    def side(self):
+        """The side of the sheet in squares of the grid."""
+        return self.G
+
+    @property
+    def corners(self):
+        """Bottom left, bottom right, top right and top left corner of the sheet."""
+        return [(0, 0), (self.G, 0), (self.G, self.G), (0, self.G)]
+
+    def at(self, v):
+        """Where grid point v is on the sheet held upright: 0 to G both ways."""
+        return (v[0], v[1])
+
+    def across(self, q, along):
+        """The grid line x = q (along 0) or y = q (along 1), from edge to edge of the sheet."""
+        return ((q, 0), (q, self.G)) if along == 0 else ((0, q), (self.G, q))
+
+    def name(self, v):
+        """A grid point as the numbers along the edges give it: line across, line up."""
+        return "{},{}".format(*(int(round(q)) for q in self.at(v)))
 
     def start(self):
         w, h = self.sheet
@@ -158,8 +182,11 @@ class GridPlan(Closing, Plan):
     printable = True
 
     def __init__(self, g, scale, paper_cm, level, flip=(), one_colour=False):
-        self.G = g.G
+        self.G, self.turned, self.g = g.G, g.turned, g
         super().__init__(paper_cm)
+        if self.turned:
+            self.cell = self.paper_cm[0] / g.side
+        self.unit = scale * 2 * self.cell           # cm of paper figure for one unit of the drawing
         t = g.tree
         self.g, self.tree, self.one_colour, self.level = g, t, one_colour, level
         self.flip = {n for n in flip if n in t.leaves}
@@ -187,16 +214,18 @@ class GridPlan(Closing, Plan):
         self._shapes = {}
         pts = self.shape()[0].reshape(-1, 3)
         self.size = float(max(np.ptp(pts[:, 0]), np.ptp(pts[:, 1]))) * self.cell
-        where = {"diagonal": "corner to corner", "book": "edge to edge", None: "none"}[self.axis]
+        # named for the sheet: on a turned grid a diagonal of the lattice is the middle line, and the other way round
+        names = ("edge to edge", "corner to corner") if self.turned else ("corner to corner", "edge to edge")
+        where = {"diagonal": names[0], "book": names[1], None: "none"}[self.axis]
         self.title = level
         self.axis_name = where
         self.why = (f"Axis of symmetry: {where}. " if self.axis else "No axis of symmetry. ") + (
             f"Leaves out {len(t.dropped)} small tips." if t.dropped else "Every limb you drew."
             if self.match > .7 else "Every limb you drew, some longer or shorter than drawn.")
-        hard = {8: "Easy", 16: "Medium", 32: "Hard"}[self.G]
+        hard = "Easy" if self.side <= 12 else "Medium" if self.side <= 24 else "Hard"
         if len(self.creases) > 260:
             hard = "Hard"
-        self.stats = [f"{self.G} × {self.G} grid", self.time_needed(), f"{len(self.creases)} creases", f"lengths {self.match * 100:.0f}%, thickness {self.stout * 100:.0f}% as drawn",
+        self.stats = [f"diagonal grid, {self.G} parts" if self.turned else f"{self.G} × {self.G} grid", self.time_needed(), f"{len(self.creases)} creases", f"lengths {self.match * 100:.0f}%, thickness {self.stout * 100:.0f}% as drawn",
                       f"figure {self.size:.0f} cm", hard]
         self.steps = self._steps()
 
@@ -228,6 +257,48 @@ class GridPlan(Closing, Plan):
         if (done, slim) not in self._shapes:
             self._shapes[done, slim] = self.model.shape(done, slim)
         return self._shapes[done, slim]
+
+    # -- the sheet
+    @property
+    def side(self):
+        return self.g.side
+
+    @property
+    def corners(self):
+        return self.g.corners
+
+    def at(self, v):
+        return self.g.at(v)
+
+    def across(self, q, along):
+        return self.g.across(q, along)
+
+    def grid_steps(self):
+        """A turned grid: the diagonals first, then halve again and again from the corners."""
+        if not self.turned:
+            return super().grid_steps()
+        out, n = [], 2
+        while n <= self.G:
+            u = self.G // n
+            new = [q * u for q in range(1, n, 2)]
+            if n == 2:
+                t = "Fold both diagonals"
+                x = ("Bring one corner exactly onto the opposite corner. Crease and unfold. Do the same with the other two corners. "
+                     "Your grid will run along these two creases, so it looks tilted: diamonds, not squares.")
+            elif n == 4:
+                t = "Fold the corners to the middle"
+                x = "Bring each of the four corners to the point where the diagonals cross. Crease and unfold."
+            else:
+                t = f"Divide the diagonals into {n}"
+                x = ("Halve every space again. Bring a corner in, along its own diagonal, to the first crease that crosses it, and unfold. "
+                     + ("Then to the third, the fifth and so on. " if n > 8 else "Then to the third. ")
+                     + "The arrows show where it lands. Do the same from the other three corners.")
+            if n == self.G:
+                x += (f"\n\nThe grid is ready: squares of {self.cell:.1f} cm standing on their points. "
+                      "The numbers along the edges count the places where its lines leave the sheet.")
+            out.append(Step(t, x, "sheet", {"grid": n // 2, "new": new, "numbers": n == self.G}))
+            n *= 2
+        return out
 
     # -- naming limbs
     def limb_name(self, k):
@@ -293,7 +364,7 @@ class GridPlan(Closing, Plan):
                 text = "All the creases fold together.\n\n" + pinch + "\n5.  Press the base flat."
             elif k is not None:
                 leaves = [q for q in t.leaves if any(x in self.both(k) for _, x in t.adj[q])]
-                ends = [f"{self.letter[q]} at {int(g.points[t.leaves.index(q)][0])},{int(g.points[t.leaves.index(q)][1])}" for q in leaves]
+                ends = [f"{self.letter[q]} at {self.name(g.points[t.leaves.index(q)])}" for q in leaves]
                 title = f"Gather {self.both_name(k)}"
                 text = start + f"Tip{'s' * (len(ends) > 1)}: {join(ends)} (line across, line up).\n\n" + pinch
             else:
@@ -318,12 +389,24 @@ class GridPlan(Closing, Plan):
                     + (f"{self.comfortable} cm or more is comfortable for this grid.\n\n" if self.paper_cm[0] < self.comfortable else "That is a comfortable size.\n\n")
                     + ("Both sides are the same colour, so either can face up. " if self.one_colour else
                        "Start with the front colour facing you. It ends up on the outside. ")
-                    + "\n\nThere is nothing to measure. First you fold a grid by bringing edges onto creases. Every later crease is part of that "
-                    "grid, or a diagonal through its corners. Red dash-dot lines are mountain folds, blue dashed lines are valley folds.",
+                    + "\n\nThere is nothing to measure. "
+                    + ("First you fold a grid that runs corner to corner, by halving. Every later crease is part of that grid, or a straight "
+                       "line through its crossings. " if self.turned else
+                       "First you fold a grid by bringing edges onto creases. Every later crease is part of that grid, or a diagonal through its corners. ")
+                    + "Red dash-dot lines are mountain folds, blue dashed lines are valley folds.",
                     "finish", {"done": None, "slim": self.pose})]
         out += self.start() + self.grid_steps()
         ridge = self.diagonals
-        if self.axis == "diagonal":
+        M = G // 2
+        if self.turned and self.axis == "diagonal":          # the sheet's middle line, which the grid doesn't have yet
+            out.append(Step("Fold the axis of symmetry", "Bring the left edge onto the right edge. Crease and unfold. "
+                            "Everything on one side of this line repeats on the other.", "sheet",
+                            {"grid": G, "numbers": True, "axis": True, "arrow": ((M // 2, M + M // 2), (M + M // 2, M // 2)),
+                             "crease": ((M // 2, M // 2), (M + M // 2, M + M // 2))}))
+        elif self.turned and self.axis == "book":
+            out.append(Step("Find the axis of symmetry", "The axis is the diagonal crease from the top left corner to the bottom right "
+                            "corner. Everything on one side of it repeats on the other.", "sheet", {"grid": G, "numbers": True, "axis": True}))
+        elif self.axis == "diagonal":
             out.append(Step("Fold the axis of symmetry", "Bring the top left corner onto the bottom right corner. Crease and unfold. "
                             "Everything on one side of this line repeats on the other.",
                             "sheet", {"grid": G, "numbers": True, "axis": True, "arrow": ((0, G), (G, 0))}))
@@ -364,12 +447,18 @@ class GridPlan(Closing, Plan):
                 a, b = ridge[q][:2]
                 new += [q] + ([mate] if mate is not None else [])
                 spots += [a, b]
-                lines.append(f"•  from {a[0]},{a[1]} to {b[0]},{b[1]}" + ("  (corner to corner)" if abs(a[0] - b[0]) == G else ""))
+                lines.append(f"•  from {self.name(a)} to {self.name(b)}"
+                             + ("  (edge to edge)" if self.turned and max(abs(np.subtract(self.at(a), self.at(b)))) == G else
+                                "  (corner to corner)" if not self.turned and abs(a[0] - b[0]) == G else ""))
             new = [q for q in new if q not in made]
             if not new:
                 continue
-            first = "Points are written as line across, line up. To fold a diagonal, line up the grid: the vertical line through one point lands on the horizontal line through the other. Crease only between the two dots, then unfold.\n" if not made else "Crease only between the dots, then unfold.\n"
-            out.append(Step(f"Diagonals for {self.both_name(k)}", first + "\n".join(lines) + ("\nRepeat on the other side of the axis." if self.axis else ""),
+            how = ("Points are written as across, up, read from the numbers on the edges. These creases run straight, level or upright. "
+                   "Fold along the line through the two dots: it is straight when the slanted grid lines of both halves fall on each other. "
+                   "Crease only between the two dots, then unfold.\n" if self.turned else
+                   "Points are written as line across, line up. To fold a diagonal, line up the grid: the vertical line through one point lands on the horizontal line through the other. Crease only between the two dots, then unfold.\n")
+            first = how if not made else "Crease only between the dots, then unfold.\n"
+            out.append(Step(f"{'Straight creases' if self.turned else 'Diagonals'} for {self.both_name(k)}", first + "\n".join(lines) + ("\nRepeat on the other side of the axis." if self.axis else ""),
                             "sheet", {"grid": G, "numbers": True, "lines": [ridge[q][:2] for q in made], "now": [ridge[q][:2] for q in new],
                                       "dots": sorted(set(spots)), "axis": bool(self.axis)}))
             made |= set(new)

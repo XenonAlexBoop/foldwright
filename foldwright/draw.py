@@ -111,11 +111,11 @@ def _creases(p, fr, plan, which, w):
 
 def sheet(p, rect, plan, data, u=1.0, thumb=False, limbs=None, seen=()):
     """The open sheet with its grid.  Coordinates are grid lines."""
-    G = plan.G
-    fr = Frame(rect, (0, 0), (G, G), 6 * u if thumb else 28 * u)
+    G, M = plan.G, plan.G // 2
+    fr = SheetFrame(rect, plan, 6 * u if thumb else 28 * u)
     p.setPen(pen(INK, 1.6 * u))
     p.setBrush(tint(PAPER["front"], .86 if limbs else .8))
-    p.drawPolygon(fr.poly([(0, 0), (G, 0), (G, G), (0, G)]))
+    p.drawPolygon(fr.poly(plan.corners))
     if limbs:
         for k, tri in enumerate(plan.g.tris):
             limb, spare = plan.region[k]
@@ -130,20 +130,32 @@ def sheet(p, rect, plan, data, u=1.0, thumb=False, limbs=None, seen=()):
         p.setPen(pen(QColor("#A9B1BF"), .8 * u))
         for q in range(1, n):
             v = q * G / n
-            p.drawLine(fr((v, 0)), fr((v, G)))
-            p.drawLine(fr((0, v)), fr((G, v)))
+            for along in (0, 1):
+                p.drawLine(*map(fr, plan.across(v, along)))
     if data.get("axis") and plan.axis:
         c = QColor(INK)
         c.setAlphaF(.25)
         p.setPen(pen(c, 8 * u))
-        p.drawLine(*((fr((0, 0)), fr((G, G))) if plan.axis == "diagonal" else (fr((G / 2, 0)), fr((G / 2, G)))))
+        if plan.axis == "book":
+            p.drawLine(fr((G / 2, 0)), fr((G / 2, G)))
+        else:
+            q = M / 2 if plan.turned else 0
+            p.drawLine(fr((q, q)), fr((G - q, G - q)))
     for v in data.get("new", []):
         p.setPen(pen(VALLEY, 2.2 * u, "V"))
-        p.drawLine(fr((v, 0)), fr((v, G)))
-        p.drawLine(fr((0, v)), fr((G, v)))
+        for along in (0, 1):
+            p.drawLine(*map(fr, plan.across(v, along)))
     if data.get("new"):
         new = data["new"]
-        if len(new) == 1:
+        if plan.turned:                                 # each corner lands twice as far in as the crease
+            v = new[0]
+            for a, b in (((0, M), (2 * v, M)), ((G, M), (G - 2 * v, M)), ((M, 0), (M, 2 * v)), ((M, G), (M, G - 2 * v))):
+                if len(new) == 1 and (a[0] == G or a[1] == G):
+                    continue                            # once each way is enough
+                _arrow(p, fr(a), fr(b), u, .3)
+            if 1 < len(new) // 2:
+                _arrow(p, fr((0, M)), fr((2 * new[1], M)), u, -.22)
+        elif len(new) == 1:
             _arrow(p, fr((0, G * .7)), fr((G, G * .7)), u)
             _arrow(p, fr((G * .3, 0)), fr((G * .3, G)), u)
         else:
@@ -156,7 +168,7 @@ def sheet(p, rect, plan, data, u=1.0, thumb=False, limbs=None, seen=()):
     if data.get("arrow"):
         a, b = data["arrow"]
         p.setPen(pen(VALLEY, 2.6 * u, "V"))
-        p.drawLine(fr((0, 0)), fr((G, G)))
+        p.drawLine(*map(fr, data.get("crease", ((0, 0), (G, G)))))
         _arrow(p, fr(a), fr(b), u, .2)
     if data.get("old"):
         _creases(p, fr, plan, data["old"], (1.8 if G <= 16 else 1.2) * u)
@@ -175,7 +187,7 @@ def sheet(p, rect, plan, data, u=1.0, thumb=False, limbs=None, seen=()):
     if thumb:
         return
     if data.get("numbers"):
-        _numbers(p, fr, G, 1, u)
+        _numbers(p, fr.flat, G, 1, u)
     dots = data.get("dots", [])
     for v in dots:
         p.setPen(Qt.NoPen)
@@ -190,12 +202,41 @@ def sheet(p, rect, plan, data, u=1.0, thumb=False, limbs=None, seen=()):
                 if all(abs(at.x() - o.x()) > 40 * u or abs(at.y() - o.y()) > 21 * u for o in put):
                     break
             put.append(at)
-            _chip(p, at, f"{v[0]},{v[1]}", u)
+            _chip(p, at, plan.name(v), u)
     if data.get("tips") or limbs:
         for i, n in enumerate(plan.tree.leaves):
             if limbs and not any(k in limbs for _, k in plan.tree.adj[n]):
                 continue
             _chip(p, fr(plan.g.points[i]), plan.letter[n], u, INK, WHITE)
+
+
+class SheetFrame(Frame):
+    """Takes grid coordinates and shows the sheet upright, however the grid runs on it.
+    flat: the same picture for coordinates on the sheet itself, 0 to G both ways."""
+
+    def __init__(self, rect, plan, margin=0.0):
+        super().__init__(rect, (0, 0), (plan.G, plan.G), margin)
+        self.flat = Frame(rect, (0, 0), (plan.G, plan.G), margin)
+        self.at = plan.at
+
+    def __call__(self, p):
+        return super().__call__(self.at(p))
+
+
+def _clip(a, b, corners):
+    """The part of the segment from a to b that lies on the sheet, or (None, None).  corners: counter-clockwise."""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    lo, hi, d = 0.0, 1.0, b - a
+    for p, q in zip(corners, corners[1:] + corners[:1]):
+        n = np.array([p[1] - q[1], q[0] - p[0]], float)         # points into the sheet
+        start, rate = (a - p) @ n, d @ n
+        if abs(rate) < 1e-12:
+            if start < -1e-9:
+                return None, None
+            continue
+        t = -start / rate
+        lo, hi = (max(lo, t), hi) if rate > 0 else (lo, min(hi, t))
+    return (a + d * lo, a + d * hi) if hi > lo else (None, None)
 
 
 def folds(plan, data):
@@ -208,7 +249,8 @@ def folds(plan, data):
             low = v <= G / 2                            # lift the smaller side
             out.append((a, d, (1 if low else -1) * (1 if axis == 0 else -1), None))
     if data.get("arrow"):
-        out.append((np.zeros(2), np.array([1.0, 1]), 1, None))
+        a, b = (np.array(q, float) for q in data.get("crease", ((0, 0), (G, G))))
+        out.append((a, b - a, 1, None))
     for a, b in data.get("now", ()):
         a, b = np.array(a, float), np.array(b, float)
         d = b - a
@@ -228,7 +270,11 @@ def folding(p, rect, plan, data, t, u=1.0):
     turn = math.radians(176) * up * up * (3 - 2 * up)
     n = np.array([-d[1], d[0]]) * side                  # points into the lifted part
     pitch = .5
-    eye = lambda q: np.array([q[0] - G / 2, (q[1] - G / 2) * math.cos(pitch) + q[2] * math.sin(pitch), q[2] * math.cos(pitch) - (q[1] - G / 2) * math.sin(pitch)])
+    stretch = math.sqrt(2) if plan.turned else 1.0      # a square of a turned grid is longer on the sheet
+
+    def eye(q):
+        (x, y), z = plan.at(q), q[2] * stretch
+        return np.array([x - G / 2, (y - G / 2) * math.cos(pitch) + z * math.sin(pitch), z * math.cos(pitch) - (y - G / 2) * math.sin(pitch)])
 
     def place(q, lifted):
         h = (np.asarray(q, float) - a) @ n
@@ -251,15 +297,15 @@ def folding(p, rect, plan, data, t, u=1.0):
             if not closed and hr >= -1e-9:
                 out.append(r)
         return out
-    old = [((v, 0), (v, G)) for v in np.arange(1, data["grid"]) * G / data["grid"]] if data.get("grid", 0) > 1 else []
-    old += [(b[::-1], c[::-1]) for b, c in old] + list(data.get("lines", ()))
+    old = [plan.across(v, along) for along in (0, 1) for v in np.arange(1, data["grid"]) * G / data["grid"]] if data.get("grid", 0) > 1 else []
+    old += list(data.get("lines", ()))
     before = todo[:int(t * len(todo))]
     for q, e, _, seg in before:                         # creases made earlier in this step
         old.append(seg or ((q - e * 2 * G), (q + e * 2 * G)))
     light = LIGHT / np.linalg.norm(LIGHT)
     for lifted in (False, True):
         sign = 1 if lifted else -1
-        P = cut([(0, 0), (G, 0), (G, G), (0, G)], sign)
+        P = cut(plan.corners, sign)
         if len(P) < 3:
             continue
         V = np.array([place(q, lifted) for q in P])
@@ -274,27 +320,13 @@ def folding(p, rect, plan, data, t, u=1.0):
         p.drawPolygon(fr.poly(V))
         p.setPen(pen(c.darker(135), 1.0 * u))
         for b, e in old:
-            b, e = _inside(b, e, G)
+            b, e = _clip(b, e, plan.corners)
             q = cut([b, e], sign) if b is not None else []
             if len(q) > 1:
                 p.drawLine(fr(place(q[0], lifted)), fr(place(q[-1], lifted)))
-    line = part or _inside(a - d * 2 * G, a + d * 2 * G, G)
+    line = part or _clip(a - d * 2 * G, a + d * 2 * G, plan.corners)
     p.setPen(pen(VALLEY, 2.6 * u))
     p.drawLine(fr(place(line[0], False)), fr(place(line[1], False)))
-
-
-def _inside(a, b, G):
-    """The part of a line that lies on the sheet."""
-    a, b = np.asarray(a, float), np.asarray(b, float)
-    lo, hi, d = 0.0, 1.0, b - a
-    for k in (0, 1):
-        if abs(d[k]) < 1e-12:
-            if not -1e-9 <= a[k] <= G + 1e-9:
-                return None, None
-            continue
-        x, y = sorted(((0 - a[k]) / d[k], (G - a[k]) / d[k]))
-        lo, hi = max(lo, x), min(hi, y)
-    return (a + d * lo, a + d * hi) if hi > lo else (None, None)
 
 
 def length(plan, s):
@@ -313,10 +345,10 @@ def length(plan, s):
 def pattern_part(p, rect, plan, i, u=1.0):
     """The open sheet with the creases of part i picked out; black ones are done already."""
     mesh, parts, G = plan.sim.mesh, plan.sim.parts, plan.G
-    fr = Frame(rect, (0, 0), (G, G), 28 * u)
+    fr = SheetFrame(rect, plan, 28 * u)
     p.setPen(pen(INK, 1.6 * u))
     p.setBrush(tint(PAPER["front"], .86))
-    p.drawPolygon(fr.poly([(0, 0), (G, 0), (G, G), (0, G)]))
+    p.drawPolygon(fr.poly(plan.corners))
     now = parts[i]["creases"]
     old = np.any([q["creases"] for q in parts[:i]], 0) if i else np.zeros(len(now), bool)
     faint = QColor(INK)
@@ -331,7 +363,7 @@ def pattern_part(p, rect, plan, i, u=1.0):
                 p.setPen(pen(INK if old[k] else faint, (1.3 if old[k] else 1.0) * u))
             p.drawLine(fr(a), fr(b))
     if plan.gridded:
-        _numbers(p, fr, G, 1, u)
+        _numbers(p, fr.flat, G, 1, u)
     for j, n in enumerate(plan.tree.leaves if plan.tree else ()):
         _chip(p, fr(plan.g.points[j]), plan.letter[n], u, INK, WHITE)
 
@@ -807,16 +839,16 @@ def save_template(path, plan, numbers=False):
         mm = 300 / 25.4
         x0, y0 = (page[0] - W) / 2 * mm, 8 * mm
         G = plan.G
-        fr = Frame(QRectF(x0, y0, W * mm, H * mm), (0, 0), (G, G))
+        fr = SheetFrame(QRectF(x0, y0, W * mm, H * mm), plan)
         if numbers:
             _tint_steps(p, fr, plan)
         p.setPen(pen(LINE, .12 * mm))
         for q in range(1, G if plan.gridded else 1):
-            p.drawLine(fr((q, 0)), fr((q, G)))
-            p.drawLine(fr((0, q)), fr((G, q)))
+            for along in (0, 1):
+                p.drawLine(*map(fr, plan.across(q, along)))
         p.setPen(pen(INK, .25 * mm))
         p.setBrush(Qt.NoBrush)
-        p.drawPolygon(fr.poly([(0, 0), (G, 0), (G, G), (0, G)]))
+        p.drawPolygon(fr.poly(plan.corners))
         _creases(p, fr, plan, range(len(plan.creases)), .28 * mm)
         if numbers:
             _step_numbers(p, fr, plan, mm)
@@ -842,7 +874,7 @@ def save_fold(path, plan):
     V = sorted({v for tri in g.tris for v in tri})
     ix = {v: k for k, v in enumerate(V)}
     data = {"file_spec": 1.1, "file_creator": "Foldwright", "file_classes": ["singleModel"], "frame_classes": ["creasePattern"],
-            "vertices_coords": [[a / g.G, b / g.G] for a, b in V],
+            "vertices_coords": [[c / g.G for c in g.at(v)] for v in V],
             "edges_vertices": [[ix[a], ix[b]] for a, b in g.edges],
             "edges_assignment": [mv for mv, _ in g.edges.values()],
             "faces_vertices": [[ix[v] for v in tri] for tri in g.tris]}

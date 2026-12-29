@@ -145,7 +145,7 @@ def read_drawing(job):
     return f.nodes, f.edges, {}, f.twin_tips, f.axis_tips, f.girth
 
 
-def candidates(t, M, axis, drawn=None, coarse_ok=True, seeds=None):
+def candidates(t, M, axis, drawn=None, coarse_ok=True, seeds=None, turned=False):
     """Creases for one tree on one grid with one axis: [(score, pattern, scale)], the best score first.
 
     The best has the least folding for a figure that is still big, thick and true to the drawing.
@@ -158,7 +158,7 @@ def candidates(t, M, axis, drawn=None, coarse_ok=True, seeds=None):
     body = [k for k, e in enumerate(t.limbs) if e.u in on and e.v in on] or list(range(len(t.limbs)))
     want = np.array([max(w for _, w in t.girth[k]) for k in body])
     out, problem = [], None
-    for points, lengths, scale in grid.layouts(t, M, partner, axis, seeds=seeds, goal=goal):
+    for points, lengths, scale in grid.layouts(t, M, partner, axis, seeds=seeds, goal=goal, turned=turned):
         off = np.abs(lengths - drawn * scale * 2).sum() / lengths.sum()
         if not coarse_ok and off > .3:
             continue                                    # too coarse to look like the drawing
@@ -166,24 +166,24 @@ def candidates(t, M, axis, drawn=None, coarse_ok=True, seeds=None):
         fit = min(max(1, int(np.ceil(deepest * scale * 2 - .25))), M)    # pleats as deep as the thickest limb
         for deep in sorted({fit, min(M, fit + 1), min(M, fit + 2)}):    # deeper ones mean fewer creases and some slimming later
             try:
-                g = grid.GridPattern(t, points, lengths, M, axis, partner, deep)
+                g = grid.GridPattern(t, points, lengths, M, axis, partner, deep, turned)
             except engine.FigureError as e:
                 problem = e
                 continue
             full = want * scale * 2 if s else np.ones(1)
             got = np.array([g.widths(k).max() for k in body]) if s else np.ones(1)
             thin = 1 - float(np.minimum(got, full).sum() / full.sum())
-            work = sum(mv == "?" for mv, _ in g.edges.values()) / (4 * M * M)
+            work = sum(mv == "?" for mv, _ in g.edges.values()) / (2 * g.side ** 2 if turned else 4 * M * M)
             out.append((work + .006 * g.folds() + grid._unlike(lengths, goal, t, M) + 1.5 * thin + .05 * (deep - fit), len(out), g, scale))
     if problem and not out:
         raise problem
     return [(q[0], q[2], q[3]) for q in sorted(out, key=lambda q: q[:2])]
 
 
-def one_plan(job, t, M, axis, level, asked, flip):
+def one_plan(job, t, M, axis, level, asked, flip, turned=False):
     """The fold of one tree on one grid with one axis, or None if it doesn't fit."""
     problem = None
-    for score, g, scale in candidates(t, M, axis, coarse_ok=M > 4 or asked):
+    for score, g, scale in candidates(t, M, axis, coarse_ok=M > 4 or asked, turned=turned):
         try:
             plan = GridPlan(g.settle(), scale, job["paper"], level, flip, job.get("one_colour", False))
             plan.score = score - (.15 if axis == usual_axis(t) else 0)
@@ -317,6 +317,11 @@ def find_plans(job, progress=None, found=None):
                     add(plan)
                 if made:
                     break
+        if job["mode"] == "stick" and plans:
+            if progress:
+                progress(.97)
+            for plan in turned_plans(job, plans, flip):
+                add(plan)
     except engine.FigureError as e:
         problem = e
     if outline is not None and outline not in plans:
@@ -324,6 +329,57 @@ def find_plans(job, progress=None, found=None):
     if not plans:
         raise problem or engine.FigureError("I couldn't fit that figure on the grid. Try fewer limbs, or make the shortest ones longer.")
     return plans
+
+
+TURNED = (8, 16)        # half diagonals of turned grids: each diagonal is halved down to 16 or 32 parts
+
+
+def turned_plans(job, plans, flip):
+    """The same figure on a grid that runs corner to corner, one for each axis it fits with.
+
+    It packs limbs that stick out every way more tightly, often with far fewer creases, and suits long
+    figures with few limbs less well: the person sees both and chooses.
+    """
+    grids = [p for p in plans if p.model]
+    if not grids:
+        return []
+    first = grids[0]
+    t = first.tree
+    finest = job.get("finest") or fitting_grid(job["paper"])
+    # the axis the person asked for is one of the sheet; on a turned grid it is the other one of the lattice
+    axes = {"diagonal": ("book",), "book": ("diagonal",)}.get(job.get("axis"), ("book", "diagonal")) if t.symmetry else (None,)
+    out = []
+    for axis in axes:
+        found = []
+        for M in TURNED:
+            if 2 * M > finest:
+                continue
+            try:
+                plan = one_plan(job, t, M, axis, "Diagonal grid", False, flip, turned=True)
+            except engine.FigureError:
+                continue
+            if plan and plan.match >= .6:
+                back = 0.0 if job.get("one_colour") or flip else draw.back_showing(plan)
+                found.append((back > .06, len(plan.creases) / plan.unit ** 2, M, plan))     # few creases, a big figure
+        if not found:
+            continue
+        shows, _, _, plan = min(found, key=lambda q: q[:3])
+        dropped = len(plan.tree.dropped)
+        plan.why = " ".join(filter(None, (f"Axis of symmetry: {plan.axis_name}." if plan.axis else "No axis of symmetry.",
+                                          dropped and f"Leaves out {dropped} small tips.", compared(plan, first), shows and "Some white shows.")))
+        out.append(plan)
+    out.sort(key=lambda p: p.score)
+    if len(out) == 2:
+        out[1].title = "Diagonal grid, another way"
+    return out
+
+
+def compared(plan, first):
+    """How a plan on a turned grid differs from the first option, in a sentence."""
+    n, was = len(plan.creases), len(first.creases)
+    creases = f"{n} creases, not {was}" if abs(n - was) > .1 * was else "Creases like the first"
+    size = plan.unit / first.unit
+    return creases + (", bigger figure." if size >= 1.08 else ", smaller figure." if size <= .92 else ".")
 
 
 def beginner_plan(job, say=lambda text: None, stop=lambda: False):

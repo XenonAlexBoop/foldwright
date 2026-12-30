@@ -3,14 +3,13 @@
 The grid triangles are merged into the real facets.  Every crease is a hinge that is slowly
 driven shut.  Edges resist stretching, facets resist bending, and layers push each other away
 before they touch.  A step in which paper would pass through paper is never taken, so every
-picture is something a sheet can really do.  The sheet is closed a few
-creases at a time (see stages), on a table, each part carrying on from the one before.
+picture is something a sheet can really do.  The whole closing is one movement: the sheet is
+gathered, then pressed shut a few creases at a time (see stages).
 """
 from __future__ import annotations
 
 import math
 import threading
-import time
 from collections import defaultdict
 
 import numpy as np
@@ -18,6 +17,9 @@ from scipy.sparse import coo_matrix, identity
 from scipy.sparse.linalg import splu
 
 from . import background, stages
+
+
+LONG = 4                        # squares of crease between joints: real paper can curve along a long fold
 
 
 def _cross2(a, b, c):
@@ -78,7 +80,19 @@ class Mesh:
                 loops.append([v for v in loop if v in keep])
             if len(loops) != 1 or len(loops[0]) < 3:
                 raise ValueError("facet with a hole")
-            self.polys.append(loops[0])
+            loop = loops[0]
+            if LONG:                                    # a long crease of real paper can curve: give it joints
+                loop = []
+                for a, b in zip(loops[0], loops[0][1:] + loops[0][:1]):
+                    lo, hi = min(a, b), max(a, b)
+                    n = max(abs(hi[0] - lo[0]), abs(hi[1] - lo[1]))
+                    mid = []
+                    if not (hi[0] - lo[0]) % n and not (hi[1] - lo[1]) % n:
+                        m = -(-n // LONG)
+                        mid = [(lo[0] + (hi[0] - lo[0]) // n * round(j * n / m), lo[1] + (hi[1] - lo[1]) // n * round(j * n / m))
+                               for j in range(1, m)]
+                    loop += [a] + (mid if a == lo else mid[::-1])
+            self.polys.append(loop)
             self.owner.append(f)
         self.verts = sorted({v for p in self.polys for v in p})
         ix = {v: k for k, v in enumerate(self.verts)}
@@ -338,12 +352,18 @@ class _Contact:
 
 GAP, PUSH, REACH = .12, .02, .25        # layers stay this far apart (in squares), how hard, longest move
 BAR = 60.0                              # stiffness of edges
+GATHER = .65                            # how far shut everything is before the first part is pressed
+PULL, FREE = 6.0, .001                  # how hard creases, and lines that are not folds, hold their angle
+GATHERING, PRESSING = 16, 6             # aims while gathering, and while pressing one part
+SUB, PRESS = 16, 30                     # solver steps per aim, and steps of the last press
+BROKEN = .8                             # stretch beyond this means the simulation has come apart
+BEHIND = 1.9                            # the sheet is turned only for folds further round than this (radians)
+RECIPE = GATHER, PULL, FREE, GATHERING, PRESSING, SUB, PRESS, LONG
 
-def _close(mesh, contact, X, from_, aim, insist, steps, press, halt=lambda: False, table=None):
+def _close(mesh, contact, X, from_, aim, insist, steps, press, halt=lambda: False):
     """Carry on from the shape X, whose fold angles are from_, towards the angles aim.
 
-    insist: how hard each crease pulls towards its angle.  table: how firmly each corner is held down on a table
-    at height 0, which paper can't go below.  Returns (shapes passed through, largest stretch,
+    insist: how hard each crease pulls towards its angle.  Returns (shapes passed through, largest stretch,
     whether it ran to the end, the new shape, its angles).
     """
     N = len(mesh.verts)
@@ -356,9 +376,7 @@ def _close(mesh, contact, X, from_, aim, insist, steps, press, halt=lambda: Fals
     dof = lambda Q: (3 * Q[:, :, None] + np.arange(3)).reshape(len(Q), 3 * Q.shape[1])
     rows = np.r_[np.repeat(np.arange(nb), 6), np.repeat(np.arange(nh), 12) + nb]
     cols = np.r_[dof(B).ravel(), dof(H).ravel()]
-    if table is not None:                               # one more row a corner: its height above the table
-        rows, cols = np.r_[rows, nb + nh + np.arange(N)], np.r_[cols, 3 * np.arange(N) + 2]
-    ne = nb + nh + (N if table is not None else 0)
+    ne = nb + nh
     seen, eye, shapes = from_.copy(), identity(3 * N, format="csc"), [X]
 
     def state(X, want, kh):
@@ -367,14 +385,10 @@ def _close(mesh, contact, X, from_, aim, insist, steps, press, halt=lambda: Fals
         th, grad = _angles(X, H)
         th = seen + (th - seen + np.pi) % (2 * np.pi) - np.pi       # never jump from +180 to -180
         r = np.r_[kb * (L - L0), kh * (th - want)]
-        tw = None
-        if table is not None:                           # held where nothing is folding yet, and never below
-            tw = np.where(X[:, 2] < 0, np.maximum(table, FLOOR), table)
-            r = np.r_[r, tw * X[:, 2]]
         q, w, n, D = contact.pairs(X)
         y = D / GAP
         e = .5 * (r @ r) + PUSH * (-(y - 1) ** 2 * np.log(y)).sum()
-        return e, r, d / L[:, None], th, grad, (q, w, n, y), tw
+        return e, r, d / L[:, None], th, grad, (q, w, n, y)
 
     step = 0
     for step in range(1, steps + press + 1):
@@ -386,9 +400,9 @@ def _close(mesh, contact, X, from_, aim, insist, steps, press, halt=lambda: Fals
         contact.near(X, GAP + 2 * REACH)
         X0, now = X, state(X, want, kh)
         for _ in range(12):
-            e, r, u, th, grad, (q, w, n, y), tw = now
+            e, r, u, th, grad, (q, w, n, y) = now
             data = [(kb[:, None] * np.c_[-u, u]).ravel(), (kh[:, None] * np.c_[grad[0], grad[1], grad[2], grad[3]]).ravel()]
-            J = coo_matrix((np.concatenate(data + ([tw] if tw is not None else [])), (rows, cols)), shape=(ne, 3 * N)).tocsc()
+            J = coo_matrix((np.concatenate(data), (rows, cols)), shape=(ne, 3 * N)).tocsc()
             b1 = (-2 * (y - 1) * np.log(y) - (y - 1) ** 2 / y) * PUSH / GAP
             b2 = np.maximum(-2 * np.log(y) - 4 * (y - 1) / y + (y - 1) ** 2 / y ** 2, 0) * PUSH / GAP ** 2
             C, at = (w[:, :, None] * n[:, None, :]).reshape(len(q), 12), dof(q).ravel()
@@ -420,18 +434,6 @@ def _close(mesh, contact, X, from_, aim, insist, steps, press, halt=lambda: Fals
         shapes.append(X)
     strain = float(np.abs(np.linalg.norm(X[B[:, 1]] - X[B[:, 0]], axis=1) / L0 - 1).max())
     return shapes, strain, step == steps + press, X, seen
-
-
-FLOOR = 8.0                     # how firmly the table holds up paper that tries to go into it
-
-# Carrying on from the step before: (how firmly the untouched sheet is held on the table, or None for no
-# table at all, how hard the creases pull, the other creases, steps, pressing steps)
-ONWARD = [(3.0, .6, .004, 40, 6), (3.0, 1.5, .01, 40, 6), (.5, .6, .02, 40, 6), (.1, .6, .004, 40, 6), (None, .6, .02, 40, 6),
-          (None, 1.5, .02, 60, 6), (None, 1.0, .08, 30, 6), (None, 3.0, .01, 40, 2)]
-# The last part: the whole sheet is being folded by then, so there is nothing left to hold on the table
-CLOSING = [(None, 2.5, .01, 60, 30), (None, .6, .02, 40, 6), (None, 1.5, .02, 40, 6)]
-# A part by itself on a flat sheet, for when that fails: (table, pull, other creases)
-ALONE = [(10.0, 2.0, .004), (5.0, .8, .004), (2.0, 2.0, .02), (.6, 1.0, .004), (.1, 1.0, .02), (10.0, 6.0, .004), (2.0, 2.0, .001)]
 
 
 _ONE = threading.Lock()         # the window and the background thread may both ask for the next part
@@ -497,11 +499,9 @@ def _follow(X, ref, still):
 
 
 class Parts:
-    """The closing of a sheet part by part, the way a folding video goes: every part starts from the paper as
-    the part before left it, lying on a table.
-
-    Where the simulation can't carry on like that (very dense patterns), the part is folded by itself on a
-    flat sheet instead, and the next one carries on from the last that worked.
+    """The closing of a sheet part by part, the way a folding video goes.  It is one movement of one sheet:
+    every crease is first gathered most of the way shut, then each part in turn is pressed the rest of the
+    way.  A part starts from exactly the paper the part before left, so nothing is ever opened again.
     """
 
     def __init__(self, g=None, mesh=None, parts=None):
@@ -518,10 +518,14 @@ class Parts:
         self.flat = np.c_[mesh.flat - mesh.flat.mean(0), np.zeros(N)]
         self.X = self.flat.copy()                       # the paper after the parts made so far
         self.X[:, 2] = .02 + np.random.default_rng(0).uniform(0, .02, N)
+        sign = np.array(mesh.sign)
+        self.part_of = np.full(len(mesh.hinges), len(self.parts) - 1)
+        for i in range(len(self.parts) - 1, -1, -1):
+            self.part_of[self.parts[i]["creases"] & (sign != 0)] = i
         self.seen = np.zeros(len(mesh.hinges))
         self.on = np.zeros(len(mesh.hinges), bool)
         self.turn = 0.0
-        self.done = []          # per part made: dict(shapes, times, shut, strain, ok, act, before, turn, alone, twin)
+        self.done = []          # per part made: dict(shapes, times, shut, strain, ok, act, before, turn, gathered)
 
     def make(self, stop=lambda: False):
         """Simulate the next part.  False if it was interrupted, and is still to be made."""
@@ -543,7 +547,7 @@ class Parts:
 
     def state(self):
         """What the next part starts from."""
-        return self.X, self.seen, self.on, self.turn, [d["alone"] for d in self.done]
+        return self.X, self.seen, self.on, self.turn, len(self.done)
 
     @classmethod
     def resume(cls, mesh, parts, state):
@@ -551,134 +555,82 @@ class Parts:
         sheet = cls.__new__(cls)
         sheet.mesh, sheet.parts, sheet.contact = mesh, parts, None
         sheet.flat = np.c_[mesh.flat - mesh.flat.mean(0), np.zeros(len(mesh.verts))]
-        sheet.X, sheet.seen, sheet.on, sheet.turn, alone = state
-        sheet.done = [dict(alone=a) for a in alone]
+        sheet.X, sheet.seen, sheet.on, sheet.turn, made = state
+        sheet.done = [None] * made
+        sign = np.array(mesh.sign)
+        sheet.part_of = np.full(len(mesh.hinges), len(parts) - 1)
+        for i in range(len(parts) - 1, -1, -1):
+            sheet.part_of[parts[i]["creases"] & (sign != 0)] = i
         return sheet
 
     def work(self, stop=lambda: False):
         """Fold the next part.  Returns (its entry, then what the part after starts from), or None."""
-        mesh = self.mesh
+        mesh, H = self.mesh, np.array(self.mesh.hinges)
         if self.contact is None:
             self.contact = _Contact(mesh)
         sign = np.array(mesh.sign, float)
-        new = self.parts[len(self.done)]["creases"] & (sign != 0)
-        was = self.X, self.seen, self.on
-        got = self._onward(new, sign, stop)
-        if got is not None and not got["ok"]:
-            got = self._alone(new, sign, stop) or got
-        if got is None or stop():
-            self.X, self.seen, self.on = was
-            return None
-        H = np.array(mesh.hinges)
-        # the sheet is turned so that the part being folded is nearest
-        end = got["shapes"][-1]
-        m = end[np.unique(H[got["act"]][:, :2])].mean(0)[:2] - end.mean(0)[:2]
-        if np.linalg.norm(m) > .7:
-            self.turn = -math.pi / 2 - math.atan2(m[1], m[0])
-        got["turn"] = self.turn
-        times, shapes = _even(got["shapes"], 90)
-        got.update(times=times, shapes=shapes)
-        return got, self.X, self.seen, self.on, self.turn
-
-    def _onward(self, new, sign, stop):
-        """Fold part `new` on top of what is folded already.  None if interrupted."""
-        mesh, H = self.mesh, np.array(self.mesh.hinges)
-        on = self.on | new
-        last = len(self.done) == len(self.parts) - 1
-        held = np.zeros(len(mesh.verts), bool)
-        held[H[on].ravel()] = True
-        aim = np.where(on, sign * np.pi, 0.0)
-        flatter = lambda angles: float((sign * angles)[sign != 0].mean() / np.pi)
-        start, best = time.time(), None
-        tries = ONWARD
-        if any(d["alone"] for d in self.done):      # a sheet that has refused a part: don't keep people waiting
-            tries = ONWARD[:3]
-        elif last:
-            tries = CLOSING
-        for down, pull, give, steps, press in tries:
-            insist = np.where(sign == 0, 1.0, np.where(on, pull, give))
-            until = min(start + 30, time.time() + 14)
-            got = _close(mesh, self.contact, self.X, self.seen, aim, insist, steps * 3 // 2 if last else steps,
-                         press * 3 if last else press, halt=lambda: stop() or time.time() > until,
-                         table=None if down is None else np.where(held, 0.0, down))
+        i, n = len(self.done), len(self.parts)
+        new = self.parts[i]["creases"] & (sign != 0)
+        before = (self.part_of < i) & (sign != 0)
+        # where the creases stand, and go: those pressed already are shut, the others wait part of the way
+        wait = GATHER if n > 1 else 0.0
+        moves = []                                      # (how many aims, how shut each crease is at aim s of 0..1)
+        if not i and n > 1:
+            moves.append((GATHERING, lambda s: np.full(len(H), GATHER * s)))
+        moves.append((PRESSING if n > 1 else GATHERING,
+                      lambda s: np.where(self.part_of < i, 1.0, np.where(self.part_of == i, wait + (1 - wait) * s, wait))))
+        X, seen, shapes, gathered = self.X, self.seen, [self.X], 0
+        insist = np.where(sign == 0, FREE, PULL)
+        halt = stop
+        for count, how in moves:
+            for k in range(1, count + 1):
+                got = _close(mesh, self.contact, X, seen, sign * np.pi * how(k / count), insist, SUB, 0, halt=halt)
+                if stop():
+                    return None
+                shapes, X, seen = shapes + got[0][1:], got[3], got[4]
+            if count == GATHERING and len(moves) == 2:
+                gathered = len(shapes) - 1
+        if i == len(self.parts) - 1:                    # press the base flat, as far as the paper lets itself
+            got = _close(mesh, self.contact, X, seen, sign * np.pi, insist, 2, PRESS, halt=halt)
             if stop():
                 return None
-            closed = float((sign * got[4])[new].mean() / np.pi)
-            judged = flatter(got[4]) if last else closed
-            # paper that is not being folded should stay lying on the table: anything else looks crumpled
-            z = got[3][~held, 2]
-            lift = float(np.percentile(z - got[3][:, 2].min(), 95)) if z.size else 0.0
-            flat = not last and lift < 1.2 and judged > .75 and got[1] < .35         # good enough, and lying down
-            score = (flat, judged - 2 * max(0, got[1] - .25) - .06 * max(0, lift - 2))
-            if best is None or got[2] and score > best[0]:
-                best = (score, got)
-            good = flat or judged > (.9 if last else .85) and got[1] < (.45 if last else .3) and lift < 2.5
-            if got[2] and good or time.time() - start > 30:
-                break
-        shapes, strain, _, X, seen = best[1]
-        if last:                                        # press the base flat, as far as the paper lets itself
-            wasted = 0
-            for hold in (1.5, 4.0, .6, 10.0):
-                if wasted == 2 or flatter(seen) > .92 or time.time() - start > 25:
-                    break
-                got = _close(mesh, self.contact, X, seen, sign * np.pi, np.where(sign == 0, 1.0, hold), 40, 20,
-                             halt=lambda: stop() or time.time() > start + 25)
-                if stop():
-                    return None
-                if got[2] and got[1] < max(.3, strain) and flatter(got[4]) > flatter(seen) + .005:
-                    shapes, strain, X, seen = shapes + got[0][1:], got[1], got[3], got[4]
-                else:
-                    wasted += 1
-        shut = float((sign * seen)[new].mean() / np.pi)
-        ok = shut > .65 and strain < .45
+            shapes, X, seen = shapes + got[0][1:], got[3], got[4]
+        strain = got[1]
+        # what has been pressed already stays where it is; the rest comes to it
+        still = np.zeros(len(mesh.verts), bool)
+        still[H[before].ravel()] = True
         out = [shapes[0]]
         for Y in shapes[1:]:
-            out.append(_follow(Y, out[-1], ~held))
-        if last and ok:
+            out.append(_follow(Y, out[-1], still))
+        if i == len(self.parts) - 1:
             out = _lay(out)
-        before = self.on & (sign != 0) & ~new
-        if ok:                                          # a part that failed is not carried into the next
-            self.X, self.seen, self.on = out[-1], seen, on
-        return dict(shapes=out, shut=shut, strain=strain, ok=ok, act=new, before=before, alone=False, twin=False)
+        shut = float((sign * seen)[new].mean() / np.pi) if new.any() else 1.0
+        self.X, self.seen, self.on = out[-1], seen, self.on | new
+        entry = dict(shapes=out, shut=shut, strain=strain, ok=strain < BROKEN, act=new, before=before)
+        # the sheet is turned so that the part being folded is nearest
+        end = out[-1]
+        m = end[np.unique(H[new][:, :2])].mean(0)[:2] - end.mean(0)[:2]
+        if np.linalg.norm(m) > .7:                      # turning the sheet for every step is hard to follow
+            wanted = -math.pi / 2 - math.atan2(m[1], m[0])
+            if not i or abs((wanted - self.turn + math.pi) % (2 * math.pi) - math.pi) > BEHIND:
+                self.turn = wanted
+        entry["turn"] = self.turn
+        times, even = _even(out, 120 if gathered else 90)
+        entry.update(times=times, shapes=even, gathered=_time_of(out, gathered))
+        return entry, self.X, self.seen, self.on, self.turn
 
-    def _alone(self, new, sign, stop):
-        """Fold part `new` by itself on a flat sheet.  None if interrupted or it won't do that either."""
-        mesh, H = self.mesh, np.array(self.mesh.hinges)
-        pieces = _pieces(mesh, new)
-        # a limb and its mirror image: show one of them, the other is folded the same way
-        twin = self.parts[len(self.done)]["limb"] is not None and len(pieces) == 2
-        best = None
-        for act in ([pieces[0], new] if twin else [new]):
-            free = np.zeros(len(mesh.verts), bool)
-            free[H[act].ravel()] = True
-            X = self.flat.copy()
-            X[:, 2] = np.where(free, .04 + np.random.default_rng(0).uniform(0, .01, len(X)), 0)
-            until = time.time() + 25
-            for down, pull, give in ALONE:
-                got = _close(mesh, self.contact, X, np.zeros(len(H)), np.where(act, sign * np.pi, 0.0),
-                             np.where(sign == 0, 1.0, np.where(act, pull, give)), 48, 4,
-                             halt=lambda: stop() or time.time() > until, table=np.where(free, 0.0, down))
-                if stop():
-                    return None
-                closed = float((sign * got[4])[act].mean() / np.pi)
-                lift = float(np.abs(got[3][~free, 2]).max()) if (~free).any() else 0.0
-                score = closed - 2 * max(0, got[1] - .25) - .1 * lift
-                if best is None or got[2] and score > best[0]:
-                    best = (score, closed, got, act, free)
-                if got[2] and closed > .9 and got[1] < .25 or time.time() > until:
-                    break
-            if best[1] > .75:
-                break
-        _, shut, (shapes, strain, *_), act, free = best
-        if shut <= .65 or strain >= .45:
-            return None
-        shapes = [self.flat] + [_follow(Y, self.flat, ~free) for Y in shapes[1:]]
-        return dict(shapes=shapes, shut=shut, strain=strain, ok=True, act=act,
-                    before=self.on & (sign != 0) & ~act, alone=True, twin=twin and act.sum() < new.sum())
+
+def _progress(shapes):
+    return np.cumsum([0.0] + [float(np.linalg.norm(b - a, axis=1).mean()) + .002 for a, b in zip(shapes, shapes[1:])])
+
+
+def _time_of(shapes, k):
+    at = _progress(shapes)
+    return float(at[k] / at[-1])
 
 
 def _even(shapes, count=180):
     """The same motion at an even pace.  Only shapes that were checked are used, never a blend of two."""
-    at = np.cumsum([0.0] + [float(np.linalg.norm(b - a, axis=1).mean()) + .002 for a, b in zip(shapes, shapes[1:])])
+    at = _progress(shapes)
     keep = sorted({int(np.abs(at - x).argmin()) for x in np.linspace(0, at[-1], count)})
     return [at[k] / at[-1] for k in keep], [shapes[k] for k in keep]

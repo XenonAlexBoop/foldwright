@@ -34,7 +34,7 @@ _closing = False            # the program is on its way out: start nothing more
 def name_of(mesh, parts):
     """One name for one crease pattern folded in one way by one version of the simulation."""
     from . import simulate, update
-    h = hashlib.sha256(f"{update.VERSION} {simulate.ONWARD} {simulate.CLOSING}".encode())
+    h = hashlib.sha256(f"{update.VERSION} {simulate.RECIPE}".encode())
     for a in (np.round(mesh.flat, 6), np.array(mesh.hinges), np.array(mesh.sign), *(p["creases"] for p in parts)):
         h.update(np.ascontiguousarray(a).tobytes())
     return h.hexdigest()[:32]

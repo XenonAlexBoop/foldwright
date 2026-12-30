@@ -164,18 +164,11 @@ class Closing:
 
     def _note(self, i):
         """Add to the step what only the simulation can tell."""
-        step = next(s for s in self.steps if s.kind == "collapse" and s.data["part"] == i)
         made = self.sim.done[i]
         if not made["ok"]:
+            step = next(s for s in self.steps if s.kind == "collapse" and s.data["part"] == i and "gather" not in s.data)
             step.text += ("\n\nThe simulation couldn't close this part by itself, so there is no movement to show. The picture shows the "
                           "creases to fold. Take it slowly, a few creases at a time.")
-        elif made["alone"]:
-            step.text += ("\n\nThis one is too tight for the simulation to fold on top of the others, so its picture starts from a flat "
-                          "sheet. On your paper, keep the earlier folds.")
-            if made["twin"]:
-                step.text += " The two sides are mirror images: the picture shows one. Then do the other the same way."
-        elif any(d["alone"] for d in self.sim.done[:i]):
-            step.text += "\n\nThe folds from the steps shown on a flat sheet are not in this picture. Keep them on your paper."
 
 
 class GridPlan(Closing, Plan):
@@ -348,33 +341,42 @@ class GridPlan(Closing, Plan):
         n = len(sim.parts)
         bodies = [i for i, part in enumerate(sim.parts) if part["limb"] is None]
         out = []
+        if n > 1:                                       # first the whole sheet, loosely
+            hows = ("Pinch along the lines all over the sheet: red lines point up at you (mountain), blue lines point away "
+                    "(valley). Go lightly, and don't press anything flat yet.",
+                    "Bring the ridges towards each other, a little on one side, then a little on the other. The sheet starts "
+                    "to stand up and gets smaller. Turn it as you go.",
+                    "Carry on until the flaps stand up and most folds are nearly shut. A paper clip will hold what wants to "
+                    "spring open.")
+            for q, how in enumerate(hows):
+                start = ("The base closes in one go. First you gather the whole sheet loosely, in three steps, then you press it "
+                         "shut a part at a time. Nothing is ever opened again. The picture is seen from above, with your paper "
+                         "on the table.\n\n") if not q else ""
+                out.append(Step(f"Gather the sheet ({q + 1} of 3)", start + how, "collapse", {"part": 0, "gather": q, "of": 3}))
+        press = ("1.  Find the red and blue lines of this step: the small map shows where on the sheet they are.\n"
+                 "2.  Push them shut: red ridges up, blue lines sunk between them.\n"
+                 "3.  Press this part flat.\n"
+                 "4.  Leave everything else as it is.")
         for i, part in enumerate(sim.parts):
             k = part["limb"]
-            start = ""
-            if i == 0 and n > 1:
-                start = (f"The base is closed in {n} steps. The picture is seen from above, with your paper on the table, and each "
-                         "step carries on from the one before: what you have folded stays folded. The red and blue dashed lines are "
-                         "the folds to make now.\n\n")
-            pinch = ("1.  Turn your paper like the picture. The small map shows where on the sheet you are.\n"
-                     "2.  Pinch each red line, so that its ridge points up at you (mountain).\n"
-                     "3.  Bring the red ridges together. The blue lines sink between them (valley).\n"
-                     "4.  Keep what you folded before as it is.")
+            data = {"part": i, "pressed": True} if n > 1 and not i else {"part": i}
             if n == 1:
                 title = "Close the base"
-                text = "All the creases fold together.\n\n" + pinch + "\n5.  Press the base flat."
+                text = ("All the creases fold together.\n\n1.  Pinch each red line, so that its ridge points up at you (mountain).\n"
+                        "2.  Bring the red ridges together. The blue lines sink between them (valley).\n3.  Press the base flat.")
             elif k is not None:
                 leaves = [q for q in t.leaves if any(x in self.both(k) for _, x in t.adj[q])]
                 ends = [f"{self.letter[q]} at {self.name(g.points[t.leaves.index(q)])}" for q in leaves]
-                title = f"Gather {self.both_name(k)}"
-                text = start + f"Tip{'s' * (len(ends) > 1)}: {join(ends)} (line across, line up).\n\n" + pinch
+                title = f"Press {self.both_name(k)}"
+                text = f"Tip{'s' * (len(ends) > 1)}: {join(ends)} (line across, line up).\n\n" + press
             else:
                 many = f" ({bodies.index(i) + 1} of {len(bodies)})" if len(bodies) > 1 else ""
-                title = f"Gather the body{many}"
-                text = start + "Now the middle of the sheet.\n\n" + pinch
-            out.append(Step(title, text, "collapse", {"part": i}))
+                title = f"Press the body{many}"
+                text = "Now the middle of the sheet.\n\n" + press
+            out.append(Step(title, text, "collapse", data))
         if n > 1:
             out.append(Step("Close the base",
-                            "Every part is folded now. Go round the sheet once more, pushing each tip a little further, until the paper "
+                            "Every part is pressed now. Go round the sheet once more, pushing each tip a little further, until the paper "
                             "is as narrow as in the picture. Then press it flat.\n\nIf a spot resists, open it and look for a crease "
                             "that points the wrong way.", "finish", {"done": 0, "slim": 0.0}))
         return out

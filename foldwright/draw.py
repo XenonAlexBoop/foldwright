@@ -333,7 +333,7 @@ def length(plan, s):
     """How long a step's animation lasts, in seconds; 0 if it is a still picture."""
     if s.kind == "collapse":
         i = s.data["part"]
-        return 8.0 if plan.ready(i) and plan.sim.done[i]["ok"] else 0.0
+        return (6.0 if "gather" in s.data else 8.0) if plan.ready(i) and plan.sim.done[i]["ok"] else 0.0
     if s.kind == "finish" and s.data.get("was"):
         return 1.8
     if s.kind == "sheet":
@@ -676,7 +676,7 @@ def step(p, rect, plan, s, u=1.0, t=1.0, spin=None):
         patternplan.step(p, rect, plan, s, u)
     elif s.kind == "collapse" and plan.part(d["part"])["ok"]:
         from . import table
-        table.picture(p, rect, plan, d["part"], t, spin, u)
+        table.picture(p, rect, plan, d["part"], t, spin, u, data=d)
     elif s.kind == "collapse":
         pattern_part(p, rect, plan, d["part"], u)
     elif s.kind == "finish":
@@ -721,7 +721,8 @@ def save_tutorial(path, plan, name=""):
                 from . import table                     # paper can't move: show before and after
                 half = (height - 2) / 2
                 for q, t in enumerate((.2, 1.0)):
-                    table.picture(p, QRectF(15 * mm, y + q * (half + 2) * mm, 88 * mm, half * mm), plan, s.data["part"], t, None, u, False)
+                    table.picture(p, QRectF(15 * mm, y + q * (half + 2) * mm, 88 * mm, half * mm), plan, s.data["part"], t, None, u, False,
+                                  s.data)
             else:
                 step(p, QRectF(15 * mm, y, 88 * mm, height * mm), plan, s, u)
             p.setPen(INK)
@@ -747,11 +748,11 @@ def step_areas(plan):
     """[(tutorial step, the triangles of the sheet that belong to it)] for every connected area."""
     mesh = plan.sim.mesh
     part = {}
-    for s in plan.steps:
-        if s.kind == "collapse":
-            for h in np.flatnonzero(plan.sim.parts[s.data["part"]]["creases"]):
-                if mesh.sign[h]:
-                    part[frozenset(mesh.hinges[h][:2])] = s.data["part"]
+    closing = [(n, s) for n, s in enumerate(plan.steps, 1) if s.kind == "collapse" and "gather" not in s.data]
+    for _, s in closing:
+        for h in np.flatnonzero(plan.sim.parts[s.data["part"]]["creases"]):
+            if mesh.sign[h]:
+                part[frozenset(mesh.hinges[h][:2])] = s.data["part"]
     sides = [[frozenset((t[q], t[(q + 1) % 3])) for q in range(3)] for t in (tuple(int(v) for v in t) for t in mesh.tris)]
     beside = {}
     for k, edges in enumerate(sides):
@@ -770,7 +771,7 @@ def step_areas(plan):
                 near = [owner[j] for e in edges for j in beside[e] if j in owner]
                 if near:
                     owner[k], left = near[0], True
-    number = {s.data["part"]: n for n, s in enumerate(plan.steps, 1) if s.kind == "collapse"}
+    number = {s.data["part"]: n for n, s in closing}
     out, seen = [], set()
     for k in sorted(owner):
         if k in seen:

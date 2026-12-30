@@ -1,8 +1,7 @@
 """A part of the closing, shown the way a folding video shows it.
 
-The paper lies on a table and is seen from above and a little from the front.  It is turned so that
-the part being folded is nearest.  The rest of the sheet stays put, and a small map says where on
-the sheet this is.
+The paper lies on a table and is seen from above and a little from the front.  It is turned only
+when the part being folded would be out of sight.  A small map says where on the sheet this is.
 """
 from __future__ import annotations
 
@@ -62,7 +61,7 @@ def _framing(made, shapes, H, flat, far, turn, tilt, room):
     aim = (lo + hi) / 2
     size = float(np.ptp(flat[focus, :2], 0).max() / np.ptp(flat[:, :2], 0).max())
     if size < .34:
-        near = min(1.6, .36 / max(size, 1e-3))
+        near = min(1.1, .36 / max(size, 1e-3))             # a little closer, but never so close the model is cut off
         xy = cam.see(cam.world(np.concatenate([made["shapes"][0][focus], made["shapes"][-1][focus]])))[:, :2]
         spot = (xy.min(0) + xy.max(0)) / 2
         scale, aim = scale * near, spot + (aim - spot) / near ** 2
@@ -297,9 +296,43 @@ def _caption(p, rect, number, text, u):
     p.drawText(words, Qt.AlignLeft | Qt.AlignVCenter, text)
 
 
-def picture(p, rect, plan, i, t=1.0, spin=None, u=1.0, caption=True):
-    """Part i at moment t (0 to 1) of its animation.  spin: (turn by hand, tilt)."""
+def _span(plan, i, data):
+    """What a step shows of part i: its entry, and from when to when of its movement.  The first part's
+    movement begins with the gathering of the whole sheet, which the tutorial shows as steps of its own."""
     made = plan.part(i)
+    times, shapes = made["times"], made["shapes"]
+    lo, hi, met = 0.0, 1.0, data or {}
+    if "gather" in met:
+        g, k, of = made["gathered"], met["gather"], met["of"]
+        lo, hi = g * k / of, g * (k + 1) / of
+        every = np.array(plan.sim.mesh.sign) != 0
+        made = dict(made, act=every, before=np.zeros(len(every), bool))
+    elif met.get("pressed"):
+        lo = made["gathered"]
+    if (lo, hi) != (0.0, 1.0):
+        inside = [(x, s) for x, s in zip(times, shapes) if lo < x < hi]
+        times = [0.0] + [(x - lo) / (hi - lo) for x, _ in inside] + [1.0]
+        shapes = [draw._moment(made["times"], made["shapes"], lo)] + [s for _, s in inside] + \
+                 [draw._moment(made["times"], made["shapes"], hi)]
+        made = dict(made, times=times, shapes=shapes)
+    return made
+
+
+def _earlier(plan, i, data):
+    """The picture the step before ended on, or None."""
+    met = data or {}
+    if met.get("gather"):
+        return _span(plan, i, dict(met, gather=met["gather"] - 1))
+    if met.get("pressed"):
+        return _span(plan, i, dict(gather=2, of=3))
+    return _span(plan, i - 1, None) if i else None
+
+
+def picture(p, rect, plan, i, t=1.0, spin=None, u=1.0, caption=True, data=None):
+    """Part i at moment t (0 to 1) of its animation.  spin: (turn by hand, tilt).  data: the step's, which may
+    ask for a stretch of the part only."""
+    gathering = "gather" in (data or {})
+    made = _span(plan, i, data)
     mesh = plan.sim.mesh
     times, shapes = made["times"], made["shapes"]
     def ease(x):
@@ -334,9 +367,9 @@ def picture(p, rect, plan, i, t=1.0, spin=None, u=1.0, caption=True):
         aim1, scale1 = _framing(made, shapes[-1:], H, flat, far, turn, tilt, room)
         aim, scale = aim + (aim1 - aim) * closer, scale * (scale1 / scale) ** closer
     turning = 0.0
-    if i and t < TURNS and not made["alone"]:          # go on from how the step before was left
-        before = plan.part(i - 1)
-        if not before["alone"] and before["ok"]:
+    before = _earlier(plan, i, data) if t < TURNS else None
+    if before is not None:                              # go on from how the step before was left
+        if before["ok"]:
             old = before["turn"] + yaw
             turning = (turn - old + math.pi) % (2 * math.pi) - math.pi
             aim0, scale0 = _framing(before, before["shapes"][-1:], H, flat, far, old, tilt, room)
@@ -353,10 +386,10 @@ def picture(p, rect, plan, i, t=1.0, spin=None, u=1.0, caption=True):
         if near > .01:
             _fingers(p, rect, _pinched(mesh, made, X, cam), near)
     _map(p, QRectF(rect.x() + 8 * u, rect.y() + 8 * u, side, side + 21 * u), plan, made, turn, u,
-         "You are folding here" if side > 130 * u else "")
+         ("The whole sheet moves" if gathering else "You are folding here") if side > 130 * u else "")
     if caption:
         limb, tips = plan.sim.parts[i]["limb"], []
-        if limb is not None:                        # the tips of this limb that the folds reach
+        if limb is not None and not gathering:      # the tips of this limb that the folds reach
             own = [n for n in plan.tree.leaves if any(k in plan.both(limb) for _, k in plan.tree.adj[n])]
             reached = {tuple(mesh.flat[v]) for v in focus}
             tips = [plan.letter[n] for n in own if tuple(plan.g.points[plan.tree.leaves.index(n)]) in reached]
@@ -366,8 +399,11 @@ def picture(p, rect, plan, i, t=1.0, spin=None, u=1.0, caption=True):
             _caption(p, rect, 1, "Find the red and blue lines on your paper" if LINES else
                      "Find these folds on your paper: see the small map", u)
         elif t < MOVES[1]:
-            _caption(p, rect, 2, "Pinch the red lines and bring them together" if LINES else
+            _caption(p, rect, 2, "Gather the whole sheet, a little at a time" if gathering else
+                     "Pinch the red lines and bring them together" if LINES else
                      "Pinch the ridges and bring them together", u)
+        elif gathering:
+            _caption(p, rect, 3, "Go on when yours looks like this", u)
         else:
             _caption(p, rect, 3, f"That is tip {tips[0]}" if len(tips) == 1 else
                      f"Those are tips {join(tips)}" if tips else "These folds are done", u)
